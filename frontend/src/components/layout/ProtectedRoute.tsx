@@ -22,6 +22,9 @@ export function ProtectedRoute({ roles, children }: { roles: Role[]; children: R
   if (loading) return <PageLoader label="Checking your session" />;
   if (!user && authError) return <SessionError message={authError} onRetry={() => void refresh()} />;
   if (!user) return <Navigate to="/login" replace state={{ from: location.pathname }} />;
+  if (user.role === "student" && !user.profile_completed && location.pathname !== "/complete-profile") {
+    return <Navigate to="/complete-profile" replace />;
+  }
   if (!roles.includes(user.role)) return <Navigate to={PORTAL_HOME[user.role]} replace />;
 
   return <>{children}</>;

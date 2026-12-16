@@ -99,3 +99,6 @@ class Config:
 
     # Domain enrollment rules
     MAX_OPTIONAL_DOMAINS = int(os.getenv("MAX_OPTIONAL_DOMAINS", "2"))
+
+    # Firebase Authentication (Student Google Sign-In verification only)
+    FIREBASE_PROJECT_ID = os.getenv("FIREBASE_PROJECT_ID", "elite-portal-bacd9")

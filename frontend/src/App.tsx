@@ -7,7 +7,7 @@ import { PageLoader } from "./components/ui";
 
 // Route-level code splitting using React.lazy for instant bundle loading and performance optimization
 const LoginPage = lazy(() => import("./pages/auth/LoginPage"));
-const RegisterPage = lazy(() => import("./pages/auth/RegisterPage"));
+const CompleteProfilePage = lazy(() => import("./pages/auth/CompleteProfilePage"));
 const ForgotPasswordPage = lazy(() => import("./pages/auth/ForgotPasswordPage"));
 const ResetPasswordPage = lazy(() => import("./pages/auth/ResetPasswordPage"));
 
@@ -27,6 +27,7 @@ const Leaderboard = lazy(() => import("./pages/student/Leaderboard"));
 const MyAppeals = lazy(() => import("./pages/student/Appeals"));
 
 const CoordinatorDashboard = lazy(() => import("./pages/coordinator/Dashboard"));
+const AssessmentDashboard = lazy(() => import("./pages/assessment/Dashboard"));
 const ContentBuilder = lazy(() => import("./pages/coordinator/ContentBuilder"));
 const AssessmentBuilder = lazy(() => import("./pages/coordinator/AssessmentBuilder"));
 const CoordinatorSubmissions = lazy(() => import("./pages/coordinator/Submissions"));
@@ -56,6 +57,9 @@ function RoleHome() {
   const { user, loading } = useAuth();
   if (loading) return <PageLoader />;
   if (!user) return <Navigate to="/login" replace />;
+  if (user.role === "student" && !user.profile_completed) {
+    return <Navigate to="/complete-profile" replace />;
+  }
   return <Navigate to={PORTAL_HOME[user.role]} replace />;
 }
 
@@ -65,7 +69,8 @@ export default function App() {
       <Routes>
         <Route path="/" element={<RoleHome />} />
         <Route path="/login" element={<LoginPage />} />
-        <Route path="/register" element={<RegisterPage />} />
+        <Route path="/complete-profile" element={<CompleteProfilePage />} />
+        <Route path="/register" element={<Navigate to="/login" replace />} />
         <Route path="/forgot-password" element={<ForgotPasswordPage />} />
         <Route path="/reset-password" element={<ResetPasswordPage />} />
 
@@ -159,6 +164,15 @@ export default function App() {
             element={
               <ProtectedRoute roles={["student"]}>
                 <MyAppeals />
+              </ProtectedRoute>
+            }
+          />
+
+          <Route
+            path="/assessment"
+            element={
+              <ProtectedRoute roles={["coordinator", "faculty", "admin"]}>
+                <AssessmentDashboard />
               </ProtectedRoute>
             }
           />
