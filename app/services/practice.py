@@ -415,6 +415,45 @@ def run_free_compiler(language: Optional[str], code: Optional[str], stdin: Optio
     return run_code(lang, code_text, stdin=stdin_text, timeout_seconds=5.0)
 
 
+def _parse_int(
+    value,
+    *,
+    default: int,
+    name: str,
+    minimum: Optional[int] = None,
+    maximum: Optional[int] = None,
+    code: str = "invalid_question",
+) -> int:
+    if value is None:
+        return default
+    if isinstance(value, bool):
+        raise ApiError(f"{name} must be an integer.", 400, code)
+    try:
+        parsed = int(value)
+    except (ValueError, TypeError) as exc:
+        raise ApiError(f"{name} must be an integer.", 400, code) from exc
+    if minimum is not None and parsed < minimum:
+        raise ApiError(f"{name} must be >= {minimum}.", 400, code)
+    if maximum is not None and parsed > maximum:
+        raise ApiError(f"{name} must be <= {maximum}.", 400, code)
+    return parsed
+
+
+def _validate_optional_text(payload: dict, key: str) -> Optional[str]:
+    val = payload.get(key)
+    if val is not None and not isinstance(val, str):
+        raise ApiError(f"{key} must be a string.", 400, "invalid_question")
+    return val
+
+
+def _validate_starter_code(raw) -> dict:
+    if raw is None:
+        return {}
+    if not isinstance(raw, dict):
+        raise ApiError("starter_code must be a JSON object.", 400, "invalid_question")
+    return raw
+
+
 def _normalize_question_fields(
     *,
     title: Optional[str],
@@ -426,6 +465,15 @@ def _normalize_question_fields(
     test_cases: Optional[list[dict]],
     require_cases_for_publish: bool = True,
 ) -> dict:
+    if title is not None and not isinstance(title, str):
+        raise ApiError("Question title must be a string.", 400, "invalid_question")
+    if prompt is not None and not isinstance(prompt, str):
+        raise ApiError("Question prompt must be a string.", 400, "invalid_question")
+    if difficulty is not None and not isinstance(difficulty, str):
+        raise ApiError("Difficulty must be a string.", 400, "invalid_question")
+    if status is not None and not isinstance(status, str):
+        raise ApiError("Status must be a string.", 400, "invalid_question")
+
     clean_title = (title or "").strip()
     clean_prompt = (prompt or "").strip()
     if not clean_title:
@@ -437,30 +485,51 @@ def _normalize_question_fields(
     if clean_diff not in VALID_DIFFICULTIES:
         raise ApiError("Difficulty must be easy, medium, or hard.", 400, "invalid_question")
 
-    clean_marks = 10 if marks is None else int(marks)
-    if clean_marks < 0 or clean_marks > 1000:
-        raise ApiError("Marks must be between 0 and 1000.", 400, "invalid_question")
+    clean_marks = _parse_int(marks, default=10, name="marks", minimum=0, maximum=1000)
 
     clean_status = (status or "draft").strip().lower()
     if clean_status not in VALID_STATUSES:
         raise ApiError("Status must be draft, published, or archived.", 400, "invalid_question")
 
-    langs = [normalize_language(x) for x in (allowed_languages or ALLOWED_PRACTICE_LANGUAGES)]
-    langs = [x for x in langs if x in ALLOWED_PRACTICE_LANGUAGES]
-    if not langs:
+    if allowed_languages is None or allowed_languages == []:
         langs = list(ALLOWED_PRACTICE_LANGUAGES)
+    else:
+        if not isinstance(allowed_languages, list) or not all(isinstance(x, str) for x in allowed_languages):
+            raise ApiError("allowed_languages must be a list of language identifiers.", 400, "invalid_question")
+        langs = [normalize_language(x) for x in allowed_languages]
+        langs = [x for x in langs if x in ALLOWED_PRACTICE_LANGUAGES]
+        if not langs:
+            raise ApiError(
+                f"allowed_languages must include at least one of: {', '.join(ALLOWED_PRACTICE_LANGUAGES)}.",
+                400,
+                "unsupported_language",
+            )
+
+    if test_cases is not None and not isinstance(test_cases, list):
+        raise ApiError("test_cases must be a list.", 400, "invalid_test_case")
 
     parsed_cases: list[dict] = []
     for idx, tc in enumerate(test_cases or [], start=1):
+        if not isinstance(tc, dict):
+            raise ApiError("Each test case must be an object.", 400, "invalid_test_case")
         expected = tc.get("expected_output")
         if expected is None:
             raise ApiError("Each test case needs expected_output.", 400, "invalid_test_case")
+        input_raw = tc.get("input_data")
+        if input_raw is not None and not isinstance(input_raw, str):
+            raise ApiError("Test case input_data must be a string.", 400, "invalid_test_case")
         parsed_cases.append(
             {
-                "input_data": tc.get("input_data") or "",
+                "input_data": input_raw or "",
                 "expected_output": str(expected),
                 "is_sample": bool(tc.get("is_sample", False)),
-                "display_order": int(tc.get("display_order") or idx),
+                "display_order": _parse_int(
+                    tc.get("display_order"),
+                    default=idx,
+                    name="display_order",
+                    minimum=0,
+                    code="invalid_test_case",
+                ),
             }
         )
 
@@ -494,13 +563,13 @@ def create_practice_question(user_id: int, domain_id: int, payload: dict) -> Pra
         prompt=fields["prompt"],
         difficulty=fields["difficulty"],
         marks=fields["marks"],
-        constraints=payload.get("constraints"),
-        sample_input=payload.get("sample_input"),
-        sample_output=payload.get("sample_output"),
-        starter_code=payload.get("starter_code") or {},
+        constraints=_validate_optional_text(payload, "constraints"),
+        sample_input=_validate_optional_text(payload, "sample_input"),
+        sample_output=_validate_optional_text(payload, "sample_output"),
+        starter_code=_validate_starter_code(payload.get("starter_code")),
         allowed_languages=fields["allowed_languages"],
         status=fields["status"],
-        display_order=int(payload.get("display_order") or 0),
+        display_order=_parse_int(payload.get("display_order"), default=0, name="display_order", minimum=0),
         created_by=user_id,
     )
     db.session.add(q)
@@ -537,11 +606,13 @@ def update_practice_question(q: PracticeQuestion, payload: dict) -> PracticeQues
     q.marks = fields["marks"]
     q.status = fields["status"]
     q.allowed_languages = fields["allowed_languages"]
-    for attr in ("constraints", "sample_input", "sample_output", "starter_code"):
+    for attr in ("constraints", "sample_input", "sample_output"):
         if attr in payload:
-            setattr(q, attr, payload[attr])
+            setattr(q, attr, _validate_optional_text(payload, attr))
+    if "starter_code" in payload:
+        q.starter_code = _validate_starter_code(payload.get("starter_code"))
     if "display_order" in payload and payload["display_order"] is not None:
-        q.display_order = int(payload["display_order"])
+        q.display_order = _parse_int(payload["display_order"], default=q.display_order, name="display_order", minimum=0)
 
     if has_cases:
         for old_tc in list(q.test_cases):

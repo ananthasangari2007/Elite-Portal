@@ -11,6 +11,7 @@ from fastapi import APIRouter, Depends, Query, Request, Response
 from fastapi.responses import PlainTextResponse
 from pydantic import BaseModel
 from sqlalchemy import func
+from sqlalchemy.orm import selectinload
 
 from app import db
 from app.fastapi.auth import ApiError, require_roles
@@ -1060,7 +1061,10 @@ def list_practice_questions(
     user: User = Depends(require_roles("coordinator", "admin")),
 ):
     allowed_ids = scope_domain_ids(user)
-    query = PracticeQuestion.query
+    query = PracticeQuestion.query.options(
+        selectinload(PracticeQuestion.domain),
+        selectinload(PracticeQuestion.test_cases),
+    )
     if allowed_ids is not None:
         query = query.filter(PracticeQuestion.domain_id.in_(allowed_ids or [-1]))
     if domain_id is not None:

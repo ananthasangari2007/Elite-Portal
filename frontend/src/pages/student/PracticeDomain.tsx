@@ -287,58 +287,56 @@ export default function PracticeDomain() {
                 : "Solve";
 
             return (
-              <Card
-                key={q.id}
-                pad={false}
-                className="flex flex-col gap-3 p-4 sm:flex-row sm:items-center sm:justify-between"
-              >
-                <div className="flex min-w-0 items-start gap-3">
-                  <div className="mt-0.5 shrink-0">
-                    {q.student_status === "solved" ? (
-                      <CheckCircle2 className="h-4 w-4 text-emerald-600" />
-                    ) : q.student_status === "in_progress" ? (
-                      <Clock className="h-4 w-4 text-amber-500" />
-                    ) : (
-                      <Circle className="h-4 w-4 text-slate-300" />
-                    )}
-                  </div>
-                  <div className="min-w-0">
-                    <Link
-                      to={`/student/practice/${q.id}`}
-                      className="block truncate text-sm font-semibold text-slate-900 hover:text-indigo-600"
-                    >
-                      {q.title}
-                    </Link>
-                    <div className="mt-1.5 flex flex-wrap items-center gap-2">
-                      <Badge tone={difficultyTone(q.difficulty)}>
-                        {humanize(q.difficulty)}
-                      </Badge>
-                      <span className="font-mono text-xs text-slate-600">
-                        {q.marks} marks
-                      </span>
-                      {q.total_cases > 0 ? (
-                        <span className="text-xs text-slate-500">
-                          {q.passed_cases}/{q.total_cases} cases
+              <Card key={q.id} pad={false} className="p-4">
+                <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+                  <div className="flex min-w-0 items-start gap-3">
+                    <div className="mt-0.5 shrink-0">
+                      {q.student_status === "solved" ? (
+                        <CheckCircle2 className="h-4 w-4 text-emerald-600" />
+                      ) : q.student_status === "in_progress" ? (
+                        <Clock className="h-4 w-4 text-amber-500" />
+                      ) : (
+                        <Circle className="h-4 w-4 text-slate-300" />
+                      )}
+                    </div>
+                    <div className="min-w-0">
+                      <Link
+                        to={`/student/practice/${q.id}`}
+                        className="block truncate text-sm font-semibold text-slate-900 hover:text-indigo-600"
+                      >
+                        {q.title}
+                      </Link>
+                      <div className="mt-1.5 flex flex-wrap items-center gap-2">
+                        <Badge tone={difficultyTone(q.difficulty)}>
+                          {humanize(q.difficulty)}
+                        </Badge>
+                        <span className="font-mono text-xs text-slate-600">
+                          {q.marks} marks
                         </span>
-                      ) : null}
-                      {q.last_run_at ? (
-                        <span className="text-xs text-slate-400">
-                          Last run {relativeTime(q.last_run_at)}
-                        </span>
-                      ) : null}
+                        {q.total_cases > 0 ? (
+                          <span className="text-xs text-slate-500">
+                            {q.passed_cases}/{q.total_cases} cases
+                          </span>
+                        ) : null}
+                        {q.last_run_at ? (
+                          <span className="text-xs text-slate-400">
+                            Last run {relativeTime(q.last_run_at)}
+                          </span>
+                        ) : null}
+                      </div>
                     </div>
                   </div>
-                </div>
 
-                <div className="flex shrink-0 items-center justify-between gap-3 sm:justify-end">
-                  <Badge tone={stMeta.tone}>{stMeta.label}</Badge>
-                  <Link
-                    to={`/student/practice/${q.id}`}
-                    className="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-medium text-white transition hover:bg-slate-800"
-                  >
-                    {actionLabel}
-                    <ArrowRight className="h-3.5 w-3.5" />
-                  </Link>
+                  <div className="flex shrink-0 items-center justify-between gap-3 sm:justify-end">
+                    <Badge tone={stMeta.tone} className="whitespace-nowrap">{stMeta.label}</Badge>
+                    <Link
+                      to={`/student/practice/${q.id}`}
+                      className="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-medium text-white transition hover:bg-slate-800"
+                    >
+                      {actionLabel}
+                      <ArrowRight className="h-3.5 w-3.5" />
+                    </Link>
+                  </div>
                 </div>
               </Card>
             );

@@ -1254,7 +1254,7 @@ def get_practice_question(question_id: int, user: User = Depends(require_roles("
     sub = PracticeSubmission.query.filter_by(student_id=user.id, question_id=q.id).first()
     return ok(
         {
-            "question": practice_question_public(q, include_sample_cases=True),
+            "question": practice_question_public(q, include_sample_cases=False),
             "sample_cases": [
                 {
                     "id": tc.id,

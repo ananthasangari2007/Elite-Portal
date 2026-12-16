@@ -98,8 +98,12 @@ function difficultyTone(difficulty: string): "green" | "amber" | "red" | "slate"
   return "slate";
 }
 
+function isHiddenMarker(value: string): boolean {
+  return value.trim().toLowerCase() === "<hidden>";
+}
+
 function displayCaseValue(value: string): string {
-  if (value === "<hidden>") return "Hidden test case";
+  if (isHiddenMarker(value)) return "Hidden test case";
   return value || "(empty)";
 }
 
@@ -310,7 +314,7 @@ export default function PracticeSolve() {
               </span>
             </div>
 
-            {tc.input === "<hidden>" ? (
+            {isHiddenMarker(tc.input) ? (
               <p className="mt-2 text-[11px] text-slate-400">
                 Hidden test case details are masked.
               </p>

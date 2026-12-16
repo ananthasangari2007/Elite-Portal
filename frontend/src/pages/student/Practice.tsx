@@ -304,11 +304,11 @@ export default function Practice() {
                         </div>
                       </div>
                       {hasQuestions ? (
-                        <Badge tone="slate">
+                        <Badge tone="slate" className="shrink-0 whitespace-nowrap">
                           {d.solved}/{d.total_questions} solved
                         </Badge>
                       ) : (
-                        <Badge tone="slate">Coming soon</Badge>
+                        <Badge tone="slate" className="shrink-0 whitespace-nowrap">Coming soon</Badge>
                       )}
                     </div>
 

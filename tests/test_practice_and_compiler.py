@@ -186,3 +186,51 @@ def test_free_compiler_validation_and_execution(client):
         json={"language": "python", "code": "x" * 100_001},
     )
     assert too_big.status_code == 400 and too_big.json()["error"]["code"] == "code_too_large"
+
+    big_stdin = client.post(
+        "/api/v1/student/compiler/run",
+        json={"language": "python", "code": "print(1)", "stdin": "s" * 50_001},
+    )
+    assert big_stdin.status_code == 400 and big_stdin.json()["error"]["code"] == "input_too_large"
+
+
+def test_practice_validation_and_authoring_guards(client):
+    seed_domains()
+    coord = make_user("coord2@test.com", "coordinator")
+    assign(coord, domain("DSA"), "coordinator")
+    student = make_user("s2@test.com", "student")
+    dsa_id = domain("DSA").id
+    db.session.add(StudentDomainEnrollment(student_id=student.id, domain_id=dsa_id, is_active=True))
+    db.session.commit()
+
+    assert login(client, "coord2@test.com", "coordinator").status_code == 200
+
+    # Publishing without test cases must return 400 empty_test_cases
+    no_cases = _create_question(client, dsa_id, test_cases=[])
+    assert no_cases.status_code == 400 and no_cases.json()["error"]["code"] == "empty_test_cases"
+
+    # Malformed field types must return 400 rather than 500
+    assert _create_question(client, dsa_id, marks="not-a-number").status_code == 400
+    assert _create_question(client, dsa_id, display_order="bad").status_code == 400
+    assert _create_question(client, dsa_id, test_cases="not-a-list").status_code == 400
+    assert _create_question(client, dsa_id, allowed_languages="python").status_code == 400
+    assert _create_question(client, dsa_id, allowed_languages=["ruby"]).status_code == 400
+    assert _create_question(client, dsa_id, starter_code=["bad"]).status_code == 400
+
+    # Question restricted to javascript rejects python on student run & submit
+    created = _create_question(client, dsa_id, allowed_languages=["javascript"])
+    assert created.status_code == 201, created.text
+    qid = created.json()["data"]["id"]
+
+    assert login(client, "s2@test.com", "student").status_code == 200
+    run_disallowed = client.post(
+        f"/api/v1/student/practice/questions/{qid}/run",
+        json={"language": "python", "code": "print(1)"},
+    )
+    assert run_disallowed.status_code == 400 and run_disallowed.json()["error"]["code"] == "unsupported_language"
+
+    submit_disallowed = client.post(
+        f"/api/v1/student/practice/questions/{qid}/submit",
+        json={"language": "python", "code": "print(1)"},
+    )
+    assert submit_disallowed.status_code == 400 and submit_disallowed.json()["error"]["code"] == "unsupported_language"
