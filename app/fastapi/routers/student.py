@@ -14,6 +14,7 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from app import db
 from app.fastapi.auth import ApiError, get_current_user, require_roles
+from app.fastapi.ratelimit import rate_limit
 from app.fastapi.utils import (
     assessment_public,
     attempt_public,
@@ -44,6 +45,7 @@ from app.models.domain import (
     LearningMaterial,
     StudentDomainEnrollment,
 )
+from app.models.practice import PracticeQuestion, PracticeSubmission
 from app.models.platform import (
     Announcement,
     Appeal,
@@ -72,6 +74,15 @@ from app.services.portal import (
     student_dashboard,
     student_leaderboard_ranks,
     submit_daily_task,
+)
+from app.services.practice import (
+    domain_practice_questions,
+    practice_overview,
+    practice_question_public,
+    practice_submission_public,
+    run_free_compiler,
+    run_practice_code,
+    submit_practice_code,
 )
 from config import Config
 
@@ -128,6 +139,17 @@ class CreateAppealPayload(BaseModel):
     evidence_id: Optional[int] = None
     reason: Optional[str] = ""
     supporting_info: Optional[str] = None
+
+
+class PracticeSubmitPayload(BaseModel):
+    language: Optional[str] = "python"
+    code: Optional[str] = ""
+
+
+class FreeCompilerPayload(BaseModel):
+    language: Optional[str] = "python"
+    code: Optional[str] = ""
+    stdin: Optional[str] = ""
 
 
 def _require_domain(user: User, domain_id: int):
@@ -1202,3 +1224,82 @@ def leaderboards(
             "my_ranks": my_ranks,
         }
     )
+
+
+@router.get("/student/practice")
+def get_practice_overview(user: User = Depends(require_roles("student"))):
+    return ok(practice_overview(user.id))
+
+
+@router.get("/student/practice/domains/{domain_id}/questions")
+def get_practice_domain_questions(
+    domain_id: int,
+    difficulty: Optional[str] = Query(None),
+    status: Optional[str] = Query(None),
+    user: User = Depends(require_roles("student")),
+):
+    _require_domain(user, domain_id)
+    domain = db.session.get(Domain, domain_id)
+    if domain is None:
+        raise ApiError("Domain not found.", 404, "not_found")
+    return ok(domain_practice_questions(user.id, domain, difficulty=difficulty, status_filter=status))
+
+
+@router.get("/student/practice/questions/{question_id}")
+def get_practice_question(question_id: int, user: User = Depends(require_roles("student"))):
+    q = db.session.get(PracticeQuestion, question_id)
+    if q is None or q.status != "published":
+        raise ApiError("Practice question not found.", 404, "not_found")
+    _require_domain(user, q.domain_id)
+    sub = PracticeSubmission.query.filter_by(student_id=user.id, question_id=q.id).first()
+    return ok(
+        {
+            "question": practice_question_public(q, include_sample_cases=True),
+            "sample_cases": [
+                {
+                    "id": tc.id,
+                    "input_data": tc.input_data or "",
+                    "expected_output": tc.expected_output,
+                    "display_order": tc.display_order,
+                }
+                for tc in q.test_cases
+                if tc.is_sample
+            ],
+            "submission": practice_submission_public(sub),
+        }
+    )
+
+
+@router.post("/student/practice/questions/{question_id}/run", dependencies=[Depends(rate_limit("practice_run", 30, 60))])
+def run_practice_question(
+    question_id: int,
+    payload: RunCodePayload,
+    user: User = Depends(require_roles("student")),
+):
+    q = db.session.get(PracticeQuestion, question_id)
+    if q is None or q.status != "published":
+        raise ApiError("Practice question not found.", 404, "not_found")
+    _require_domain(user, q.domain_id)
+    stdin = payload.stdin if payload.stdin else (payload.custom_input or "")
+    return ok(run_practice_code(user.id, q, payload.language, payload.code, stdin=stdin))
+
+
+@router.post("/student/practice/questions/{question_id}/submit", dependencies=[Depends(rate_limit("practice_submit", 20, 60))])
+def submit_practice_question(
+    question_id: int,
+    payload: PracticeSubmitPayload,
+    user: User = Depends(require_roles("student")),
+):
+    q = db.session.get(PracticeQuestion, question_id)
+    if q is None or q.status != "published":
+        raise ApiError("Practice question not found.", 404, "not_found")
+    _require_domain(user, q.domain_id)
+    return ok(submit_practice_code(user.id, q, payload.language, payload.code))
+
+
+@router.post("/student/compiler/run", dependencies=[Depends(rate_limit("compiler_run", 30, 60))])
+def run_standalone_compiler(
+    payload: FreeCompilerPayload,
+    user: User = Depends(require_roles("student")),
+):
+    return ok(run_free_compiler(payload.language, payload.code, stdin=payload.stdin or ""))

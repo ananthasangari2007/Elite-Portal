@@ -22,6 +22,10 @@ const StudentAssessments = lazy(() => import("./pages/student/Assessments"));
 const TakeAssessment = lazy(() => import("./pages/student/TakeAssessment"));
 const StudentTasks = lazy(() => import("./pages/student/Tasks"));
 const MyDomains = lazy(() => import("./pages/student/MyDomains"));
+const StudentPractice = lazy(() => import("./pages/student/Practice"));
+const PracticeDomain = lazy(() => import("./pages/student/PracticeDomain"));
+const PracticeSolve = lazy(() => import("./pages/student/PracticeSolve"));
+const FreeCompiler = lazy(() => import("./pages/student/FreeCompiler"));
 const StudentPoints = lazy(() => import("./pages/student/Points"));
 const Leaderboard = lazy(() => import("./pages/student/Leaderboard"));
 const MyAppeals = lazy(() => import("./pages/student/Appeals"));
@@ -135,6 +139,38 @@ export default function App() {
             element={
               <ProtectedRoute roles={["student"]}>
                 <MyDomains />
+              </ProtectedRoute>
+            }
+          />
+          <Route
+            path="/student/practice"
+            element={
+              <ProtectedRoute roles={["student"]}>
+                <StudentPractice />
+              </ProtectedRoute>
+            }
+          />
+          <Route
+            path="/student/practice/domains/:domainId"
+            element={
+              <ProtectedRoute roles={["student"]}>
+                <PracticeDomain />
+              </ProtectedRoute>
+            }
+          />
+          <Route
+            path="/student/practice/:questionId"
+            element={
+              <ProtectedRoute roles={["student"]}>
+                <PracticeSolve />
+              </ProtectedRoute>
+            }
+          />
+          <Route
+            path="/student/compiler"
+            element={
+              <ProtectedRoute roles={["student"]}>
+                <FreeCompiler />
               </ProtectedRoute>
             }
           />

@@ -45,6 +45,11 @@ from app.models.platform import (
     SystemSetting,
     GradingHistory,
 )
+from app.models.practice import (
+    PracticeQuestion,
+    PracticeTestCase,
+    PracticeSubmission,
+)
 
 __all__ = [
     "User", "PasswordResetToken",
@@ -59,4 +64,5 @@ __all__ = [
     "Appeal", "StudentRequest", "RequestMessage",
     "Announcement", "Notification", "AuditLog", "SystemSetting",
     "GradingHistory",
+    "PracticeQuestion", "PracticeTestCase", "PracticeSubmission",
 ]

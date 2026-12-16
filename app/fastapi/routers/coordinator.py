@@ -44,6 +44,7 @@ from app.models.domain import (
     LearningMaterial,
     StudentDomainEnrollment,
 )
+from app.models.practice import PracticeQuestion
 from app.models.user import User
 from app.services.portal import (
     apply_betting_points,
@@ -58,7 +59,13 @@ from app.services.portal import (
     now_utc,
     points_breakdown,
     reverse_points,
+    scope_domain_ids,
     student_ids_in_domains,
+)
+from app.services.practice import (
+    create_practice_question,
+    practice_question_public,
+    update_practice_question,
 )
 
 logger = logging.getLogger("elite_portal.coordinator_router")
@@ -1045,3 +1052,64 @@ def export_submissions(user: User = Depends(require_roles("coordinator", "facult
         media_type="text/csv",
         headers={"Content-Disposition": "attachment; filename=submissions.csv"},
     )
+
+
+@router.get("/practice-questions")
+def list_practice_questions(
+    domain_id: Optional[int] = Query(None),
+    user: User = Depends(require_roles("coordinator", "admin")),
+):
+    allowed_ids = scope_domain_ids(user)
+    query = PracticeQuestion.query
+    if allowed_ids is not None:
+        query = query.filter(PracticeQuestion.domain_id.in_(allowed_ids or [-1]))
+    if domain_id is not None:
+        if not can_manage_domain(user, domain_id):
+            raise ApiError("You do not manage this domain.", 403, "forbidden")
+        query = query.filter(PracticeQuestion.domain_id == domain_id)
+    rows = query.order_by(PracticeQuestion.domain_id.asc(), PracticeQuestion.display_order.asc(), PracticeQuestion.id.asc()).all()
+    return ok([practice_question_public(q, include_all_cases=True) for q in rows])
+
+
+@router.post("/practice-questions")
+def create_practice_question_route(
+    data: dict = Depends(json_body),
+    user: User = Depends(require_roles("coordinator", "admin")),
+):
+    domain_id = get_int(data.get("domain_id"), minimum=1, name="domain_id")
+    if domain_id is None or db.session.get(Domain, domain_id) is None:
+        raise ApiError("Valid domain_id is required.", 400, "invalid_domain")
+    if not can_manage_domain(user, domain_id):
+        raise ApiError("You do not manage this domain.", 403, "forbidden")
+    q = create_practice_question(user.id, domain_id, data)
+    return ok(practice_question_public(q, include_all_cases=True), 201)
+
+
+@router.patch("/practice-questions/{question_id}")
+def update_practice_question_route(
+    question_id: int,
+    data: dict = Depends(json_body),
+    user: User = Depends(require_roles("coordinator", "admin")),
+):
+    q = db.session.get(PracticeQuestion, question_id)
+    if q is None:
+        raise ApiError("Practice question not found.", 404, "not_found")
+    if not can_manage_domain(user, q.domain_id):
+        raise ApiError("You do not manage this domain.", 403, "forbidden")
+    updated = update_practice_question(q, data)
+    return ok(practice_question_public(updated, include_all_cases=True))
+
+
+@router.delete("/practice-questions/{question_id}")
+def delete_practice_question_route(
+    question_id: int,
+    user: User = Depends(require_roles("coordinator", "admin")),
+):
+    q = db.session.get(PracticeQuestion, question_id)
+    if q is None:
+        raise ApiError("Practice question not found.", 404, "not_found")
+    if not can_manage_domain(user, q.domain_id):
+        raise ApiError("You do not manage this domain.", 403, "forbidden")
+    db.session.delete(q)
+    db.session.commit()
+    return ok({"deleted": True, "id": question_id})

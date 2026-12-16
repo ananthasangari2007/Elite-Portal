@@ -5,6 +5,7 @@ import {
   BookOpen,
   ClipboardCheck,
   ClipboardList,
+  Code2,
   FileSearch,
   Gauge,
   GraduationCap,
@@ -35,6 +36,7 @@ export const NAV: Record<Role, NavSection[]> = {
         { label: "Learning Path", to: "/student/learning", icon: BookOpen },
         { label: "Assessments", to: "/student/assessments", icon: ClipboardCheck },
         { label: "Elite Tasks", to: "/student/tasks", icon: Target },
+        { label: "Practice", to: "/student/practice", icon: Code2 },
       ],
     },
     {
