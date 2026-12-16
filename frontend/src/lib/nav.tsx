@@ -58,10 +58,13 @@ export const NAV: Record<Role, NavSection[]> = {
   coordinator: [
     {
       items: [
-        { label: "Dashboard", to: "/coordinator", icon: LayoutDashboard, end: true },
+        { label: "Assessment Dashboard", to: "/assessment", icon: LayoutDashboard, end: true },
         { label: "Learning Days", to: "/coordinator/content", icon: Library },
         { label: "Assessments", to: "/coordinator/assessments", icon: ClipboardCheck },
+        { label: "Grading Queue", to: "/faculty/grading", icon: ShieldCheck },
         { label: "Submissions", to: "/coordinator/submissions", icon: ClipboardList },
+        { label: "Task Evidence", to: "/faculty/evidence", icon: FileSearch },
+        { label: "Authorizations", to: "/faculty/authorizations", icon: Target },
       ],
     },
     {
@@ -83,8 +86,9 @@ export const NAV: Record<Role, NavSection[]> = {
   faculty: [
     {
       items: [
-        { label: "Dashboard", to: "/faculty", icon: LayoutDashboard, end: true },
+        { label: "Assessment Dashboard", to: "/assessment", icon: LayoutDashboard, end: true },
         { label: "Grading Queue", to: "/faculty/grading", icon: ClipboardCheck },
+        { label: "Submissions", to: "/coordinator/submissions", icon: ClipboardList },
         { label: "Task Evidence", to: "/faculty/evidence", icon: FileSearch },
         { label: "Appeals", to: "/faculty/appeals", icon: Scale },
         { label: "Point Adjustments", to: "/faculty/adjustments", icon: Gauge },
@@ -93,7 +97,10 @@ export const NAV: Record<Role, NavSection[]> = {
     },
     {
       title: "Insights",
-      items: [{ label: "Analytics", to: "/faculty/analytics", icon: BarChart3 }],
+      items: [
+        { label: "Students", to: "/coordinator/students", icon: Users },
+        { label: "Analytics", to: "/faculty/analytics", icon: BarChart3 },
+      ],
     },
     {
       title: "Support",

@@ -103,11 +103,11 @@ def test_login_failures(client):
     assert missing.status_code == 400
 
 
-def test_login_rejects_inactive_and_pending(client):
+def test_login_rejects_inactive_and_bypasses_legacy_pending(client):
     make_user("inactive@test.com", "student", is_active_account=False)
     make_user("pending@test.com", "student", approval_status="pending")
     assert login(client, "inactive@test.com", "student").json()["error"]["code"] == "account_inactive"
-    assert login(client, "pending@test.com", "student").json()["error"]["code"] == "pending_approval"
+    assert login(client, "pending@test.com", "student").status_code == 200
 
 
 def test_coordinator_requires_domain_assignment(client):

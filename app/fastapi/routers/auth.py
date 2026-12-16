@@ -22,8 +22,14 @@ from app.fastapi.auth import (
     set_session_cookie,
 )
 from app.fastapi.utils import json_body, ok, user_public
-from app.models.domain import DomainAssignment
+from app.models.domain import Domain, DomainAssignment, StudentDomainEnrollment
 from app.models.user import PasswordResetToken, User
+from app.services.firebase_auth import (
+    FirebaseConfigError,
+    FirebaseTokenError,
+    FirebaseTokenExpiredError,
+    verify_firebase_id_token,
+)
 from app.services.portal import audit, enrolled_domains, now_utc
 from app.services.roster import (
     RosterUnavailable,
@@ -36,6 +42,7 @@ from app.services.storage import StorageError, save_file, validate_upload
 from app.fastapi.ratelimit import rate_limit
 from config import Config
 from sqlalchemy import func
+from sqlalchemy.exc import IntegrityError
 
 AVATAR_MAX_BYTES = 5 * 1024 * 1024
 
@@ -47,13 +54,17 @@ PORTAL_ROLES = {
     "student": "student",
     "coordinator": "coordinator",
     "faculty": "faculty",
+    "assessment": ("coordinator", "faculty"),
+    "staff": ("coordinator", "faculty", "admin"),
     "admin": "admin",
 }
 
 PORTAL_LABELS = {
     "student": "Student Login",
-    "coordinator": "Domain Coordinator Login",
-    "faculty": "Faculty Coordinator Login",
+    "coordinator": "Assessment Login",
+    "faculty": "Assessment Login",
+    "assessment": "Assessment Login",
+    "staff": "Staff Login",
     "admin": "Admin Login",
 }
 
@@ -63,6 +74,27 @@ class LoginPayload(BaseModel):
     email: Optional[str] = None
     password: Optional[str] = None
     remember: Optional[bool] = False
+
+
+class FirebaseGoogleLoginPayload(BaseModel):
+    id_token: Optional[str] = None
+    remember: Optional[bool] = False
+
+
+class CompleteProfilePayload(BaseModel):
+    id_token: Optional[str] = None
+    name: Optional[str] = None
+    register_number: Optional[str] = None
+    department: Optional[str] = None
+    year: Optional[int] = None
+    section: Optional[str] = None
+    phone_number: Optional[str] = None
+    linkedin_url: Optional[str] = None
+    github_url: Optional[str] = None
+    leetcode_url: Optional[str] = None
+    preferred_domain: Optional[str] = None
+    bio: Optional[str] = None
+    remember: Optional[bool] = True
 
 
 class RegisterPayload(BaseModel):
@@ -134,6 +166,59 @@ def me(request: Request):
     )
 
 
+def _is_student_profile_complete(user: User) -> bool:
+    return bool(user.profile_completed and (user.name or "").strip())
+
+
+def _ensure_compulsory_enrollments(student_id: int) -> None:
+    compulsory = Domain.query.filter_by(is_compulsory=True, is_active=True).all()
+    for dom in compulsory:
+        existing = StudentDomainEnrollment.query.filter_by(student_id=student_id, domain_id=dom.id).first()
+        if existing is None:
+            db.session.add(StudentDomainEnrollment(student_id=student_id, domain_id=dom.id, is_active=True))
+        elif not existing.is_active:
+            existing.is_active = True
+
+
+def _verify_firebase_token_or_error(id_token: str) -> dict:
+    try:
+        return verify_firebase_id_token(id_token)
+    except FirebaseConfigError as exc:
+        raise ApiError(str(exc), 503, "firebase_not_configured") from exc
+    except FirebaseTokenExpiredError as exc:
+        raise ApiError(exc.message, 401, exc.code) from exc
+    except FirebaseTokenError as exc:
+        status = 403 if exc.code == "email_not_verified" else 401
+        raise ApiError(exc.message, status, exc.code) from exc
+
+
+def _issue_login_response(user: User, remember: bool = False, redirect_override: Optional[str] = None):
+    csrf_val = secrets.token_urlsafe(32)
+    user.last_login = now_utc()
+    db.session.commit()
+
+    default_redirects = {
+        "student": "/student",
+        "coordinator": "/coordinator",
+        "faculty": "/faculty",
+        "admin": "/admin",
+    }
+    redirect_path = redirect_override or default_redirects[user.role]
+
+    session_token = create_session_token(user.id, csrf_val, remember=remember)
+    res = ok(
+        {
+            "user": user_public(user),
+            "token": session_token,
+            "csrf_token": csrf_val,
+            "redirect": redirect_path,
+            "profile_required": user.role == "student" and not _is_student_profile_complete(user),
+        }
+    )
+    set_session_cookie(res, user.id, csrf_val, remember=remember, token=session_token)
+    return res
+
+
 @router.post("/login", dependencies=[Depends(rate_limit("login", 10, 60))])
 def login(payload: LoginPayload, request: Request, response: Response):
     portal = (payload.portal or "").strip().lower()
@@ -155,9 +240,16 @@ def login(payload: LoginPayload, request: Request, response: Response):
     if user is None or not user.check_password(password):
         raise ApiError("Incorrect email or password. Please try again.", 401, "invalid_credentials")
 
-    expected_role = PORTAL_ROLES[portal]
-    if user.role != expected_role:
-        correct = next((k for k, v in PORTAL_ROLES.items() if v == user.role), None)
+    expected = PORTAL_ROLES[portal]
+    allowed_roles = expected if isinstance(expected, tuple) else (expected,)
+    if user.role not in allowed_roles:
+        if user.role == "student":
+            raise ApiError(
+                "Student accounts sign in using Continue with Google.",
+                403,
+                "role_mismatch",
+            )
+        correct = "assessment" if user.role in {"coordinator", "faculty"} else user.role
         raise ApiError(
             f"This account is not a {PORTAL_LABELS[portal].replace(' Login', '')} account. "
             f"Please use the {PORTAL_LABELS.get(correct, 'correct')} option.",
@@ -166,8 +258,6 @@ def login(payload: LoginPayload, request: Request, response: Response):
         )
     if not user.is_active_account:
         raise ApiError("Your account has been deactivated. Contact the administrator.", 403, "account_inactive")
-    if user.role == "student" and user.approval_status == "pending":
-        raise ApiError("Your student account is pending admin approval.", 403, "pending_approval")
 
     if user.role in {"coordinator", "faculty"}:
         assigned = DomainAssignment.query.filter_by(
@@ -182,32 +272,240 @@ def login(payload: LoginPayload, request: Request, response: Response):
                 "no_domain_assignment",
             )
 
-    csrf_val = secrets.token_urlsafe(32)
+    audit(user.id, "auth.login", target_type="User", target_id=user.id, new_value={"portal": portal})
+    redirect_override = None
+    if portal == "assessment" or (portal == "staff" and user.role in {"coordinator", "faculty"}):
+        redirect_override = "/assessment"
+    elif user.role == "student" and not _is_student_profile_complete(user):
+        redirect_override = "/complete-profile"
+    return _issue_login_response(user, remember=remember, redirect_override=redirect_override)
 
-    user.last_login = now_utc()
-    db.session.commit()
 
-    redirect_path = {
-        "student": "/student",
-        "coordinator": "/coordinator",
-        "faculty": "/faculty",
-        "admin": "/admin",
-    }[user.role]
+@router.post("/firebase-google", dependencies=[Depends(rate_limit("login", 10, 60))])
+def firebase_google_login(payload: FirebaseGoogleLoginPayload):
+    """Authenticate a student via Firebase Google ID token; guide first-time users to profile completion."""
+    id_token = (payload.id_token or "").strip()
+    if not id_token:
+        raise ApiError("Missing Google authentication token.", 400, "missing_token")
 
-    # Cookie and Bearer token are the same signed value, so both paths agree on expiry
-    # (previously the Bearer token ignored "remember" and expired after 8h).
-    session_token = create_session_token(user.id, csrf_val, remember=remember)
-    res = ok(
-        {
-            "user": user_public(user),
-            "token": session_token,
-            "csrf_token": csrf_val,
-            "redirect": redirect_path,
-            "profile_required": user.role == "student" and not user.profile_completed,
-        }
-    )
-    set_session_cookie(res, user.id, csrf_val, remember=remember, token=session_token)
-    return res
+    claims = _verify_firebase_token_or_error(id_token)
+    uid = claims["uid"]
+    email = claims["email"]
+
+    try:
+        by_uid = User.query.filter_by(firebase_uid=uid).first()
+        by_email = User.query.filter(func.lower(User.email) == email).first()
+    except Exception:
+        db.session.rollback()
+        by_uid = User.query.filter_by(firebase_uid=uid).first()
+        by_email = User.query.filter(func.lower(User.email) == email).first()
+
+    if by_uid is not None and by_email is not None and by_uid.id != by_email.id:
+        raise ApiError(
+            "This Google account conflicts with an existing student record. Please contact your administrator.",
+            403,
+            "account_conflict",
+        )
+
+    user = by_uid or by_email
+    if user is None:
+        return ok(
+            {
+                "profile_required": True,
+                "redirect": "/complete-profile",
+                "google_profile": {
+                    "email": email,
+                    "name": claims.get("name") or "",
+                    "picture": claims.get("picture"),
+                },
+                "existing_profile": None,
+            }
+        )
+
+    if user.role != "student":
+        raise ApiError(
+            "Staff and administrator accounts must sign in using Email and Password.",
+            403,
+            "role_mismatch",
+        )
+
+    if not user.is_active_account:
+        raise ApiError(
+            "Your student account has been deactivated. Please contact your administrator.",
+            403,
+            "account_inactive",
+        )
+
+    if user.firebase_uid and user.firebase_uid != uid:
+        raise ApiError(
+            "This student account is already linked to another Google credential. Please contact your administrator.",
+            403,
+            "firebase_uid_mismatch",
+        )
+
+    if not user.firebase_uid:
+        user.firebase_uid = uid
+    if user.approval_status != "approved":
+        user.approval_status = "approved"
+    if not user.avatar_url and claims.get("picture"):
+        user.avatar_url = claims["picture"]
+
+    if not _is_student_profile_complete(user):
+        db.session.commit()
+        return ok(
+            {
+                "profile_required": True,
+                "redirect": "/complete-profile",
+                "google_profile": {
+                    "email": email,
+                    "name": user.name or claims.get("name") or "",
+                    "picture": user.avatar_url or claims.get("picture"),
+                },
+                "existing_profile": user_public(user),
+            }
+        )
+
+    audit(user.id, "auth.firebase_google_login", target_type="User", target_id=user.id)
+    return _issue_login_response(user, remember=bool(payload.remember), redirect_override="/student")
+
+
+@router.post("/complete-profile", dependencies=[Depends(rate_limit("register", 15, 3600))])
+def complete_profile(payload: CompleteProfilePayload, request: Request):
+    """Create or update a student profile after verified Google Sign-In and start a session."""
+    id_token = (payload.id_token or "").strip()
+    uid: Optional[str] = None
+    picture: Optional[str] = None
+    session_user: Optional[User] = None
+
+    if id_token:
+        claims = _verify_firebase_token_or_error(id_token)
+        uid = claims["uid"]
+        email = claims["email"]
+        picture = claims.get("picture")
+    else:
+        session_user = get_current_user_optional(request)
+        if not session_user:
+            raise ApiError("Authentication required. Please sign in with Google.", 401, "unauthenticated")
+        if session_user.role != "student":
+            raise ApiError("Only student accounts can complete student onboarding.", 403, "role_mismatch")
+        email = session_user.email.lower()
+        uid = session_user.firebase_uid
+
+    name = (payload.name or "").strip()
+    register_number = normalize_register_number(payload.register_number)
+    department = (payload.department or "").strip()
+    section = (payload.section or "").strip() or None
+    phone_number = (payload.phone_number or "").strip() or None
+    linkedin_url = (payload.linkedin_url or "").strip() or None
+    github_url = (payload.github_url or "").strip() or None
+    leetcode_url = (payload.leetcode_url or "").strip() or None
+    preferred_domain = (payload.preferred_domain or "").strip() or None
+    bio = (payload.bio or "").strip() or None
+
+    if len(name) < 2:
+        raise ApiError("Please enter your full name (at least 2 characters).", 400, "invalid_name")
+    if len(register_number) < 3:
+        raise ApiError("Please enter a valid register number.", 400, "missing_register_number")
+    if not department:
+        raise ApiError("Please select or enter your department.", 400, "missing_department")
+    if payload.year is None or not (1 <= int(payload.year) <= 6):
+        raise ApiError("Please select a valid year of study (1 to 6).", 400, "invalid_year")
+    year = int(payload.year)
+
+    if session_user is not None:
+        user = session_user
+    else:
+        by_uid = User.query.filter_by(firebase_uid=uid).first() if uid else None
+        by_email = User.query.filter(func.lower(User.email) == email).first()
+        if by_uid is not None and by_email is not None and by_uid.id != by_email.id:
+            raise ApiError(
+                "This Google account conflicts with an existing student record. Please contact your administrator.",
+                403,
+                "account_conflict",
+            )
+        user = by_uid or by_email
+
+    if user is not None:
+        if user.role != "student":
+            raise ApiError(
+                "Staff and administrator accounts cannot use student profile onboarding.",
+                403,
+                "role_mismatch",
+            )
+        if not user.is_active_account:
+            raise ApiError(
+                "Your student account has been deactivated. Please contact your administrator.",
+                403,
+                "account_inactive",
+            )
+        if uid and user.firebase_uid and user.firebase_uid != uid:
+            raise ApiError(
+                "This student account is already linked to another Google credential. Please contact your administrator.",
+                403,
+                "firebase_uid_mismatch",
+            )
+
+    if _register_number_taken(register_number, exclude_user_id=user.id if user else None):
+        raise ApiError("This register number is already registered with another student.", 409, "register_number_exists")
+
+    try:
+        if user is None:
+            user = User(
+                name=name,
+                email=email,
+                role="student",
+                firebase_uid=uid,
+                approval_status="approved",
+                is_active_account=True,
+                profile_completed=True,
+                register_number=register_number,
+                department=department,
+                year=year,
+                section=section,
+                phone_number=phone_number,
+                linkedin_url=linkedin_url,
+                github_url=github_url,
+                leetcode_url=leetcode_url,
+                preferred_domain=preferred_domain,
+                bio=bio,
+                avatar_url=picture or None,
+            )
+            user.set_password(secrets.token_urlsafe(32))
+            db.session.add(user)
+            db.session.flush()
+        else:
+            if uid and not user.firebase_uid:
+                user.firebase_uid = uid
+            user.name = name
+            user.register_number = register_number
+            user.department = department
+            user.year = year
+            if section is not None:
+                user.section = section
+            if phone_number is not None:
+                user.phone_number = phone_number
+            if linkedin_url is not None:
+                user.linkedin_url = linkedin_url
+            if github_url is not None:
+                user.github_url = github_url
+            if leetcode_url is not None:
+                user.leetcode_url = leetcode_url
+            if preferred_domain is not None:
+                user.preferred_domain = preferred_domain
+            if bio is not None:
+                user.bio = bio
+            if not user.avatar_url and picture:
+                user.avatar_url = picture
+            user.approval_status = "approved"
+            user.profile_completed = True
+            db.session.flush()
+
+        _ensure_compulsory_enrollments(user.id)
+        audit(user.id, "auth.complete_profile", target_type="User", target_id=user.id)
+        return _issue_login_response(user, remember=bool(payload.remember), redirect_override="/student")
+    except IntegrityError as exc:
+        db.session.rollback()
+        raise ApiError("A student with this email or register number already exists.", 409, "duplicate_student") from exc
 
 
 @router.post("/logout")
