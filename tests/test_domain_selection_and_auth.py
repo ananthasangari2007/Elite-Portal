@@ -84,3 +84,65 @@ def test_faculty_login_requires_faculty_assignment(client):
 
 def test_student_domains_requires_authentication(client):
     assert client.get("/api/v1/student/domains").status_code == 401
+
+
+def test_student_domains_empty_when_not_enrolled(client):
+    _setup(client)
+    res = client.get("/api/v1/student/domains")
+    assert res.status_code == 200, res.text
+    data = res.json()["data"]
+    assert data["enrolled"] == []
+    assert len(data["available"]) == 4
+    assert data["max_optional"] == 2
+
+
+def test_student_domains_includes_next_day_and_enrolled_at(client):
+    from app.database import db
+    from app.models import ContentCompletion, LearningDay
+
+    seed_domains()
+    admin_id = make_user("admin@test.com", "admin").id
+    student_id = make_user("s@test.com", "student").id
+    dsa_id = domain("DSA").id
+    fullstack_id = domain("FULLSTACK").id
+
+    fs_day1 = LearningDay(domain_id=fullstack_id, day_number=1, title="REST APIs", status="published", created_by=admin_id)
+    dsa_day1 = LearningDay(domain_id=dsa_id, day_number=1, title="Complexity", status="published", created_by=admin_id)
+    dsa_day2_draft = LearningDay(domain_id=dsa_id, day_number=2, title="Draft Topic", status="draft", created_by=admin_id)
+    dsa_day3 = LearningDay(domain_id=dsa_id, day_number=3, title="Sliding Window", status="published", created_by=admin_id)
+    db.session.add_all([fs_day1, dsa_day1, dsa_day2_draft, dsa_day3])
+    db.session.flush()
+    db.session.add_all(
+        [
+            ContentCompletion(student_id=student_id, learning_day_id=fs_day1.id, is_day_complete=True),
+            ContentCompletion(student_id=student_id, learning_day_id=dsa_day1.id, is_day_complete=True),
+        ]
+    )
+    db.session.commit()
+
+    assert login(client, "s@test.com", "student").status_code == 200
+    saved = client.post("/api/v1/student/domains", json={"domain_ids": [dsa_id, fullstack_id]})
+    assert saved.status_code == 200, saved.text
+    saved_by_code = {item["code"]: item for item in saved.json()["data"]["enrolled"]}
+    assert saved_by_code["DSA"]["enrolled_at"] is not None
+    assert saved_by_code["DSA"]["progress"]["next_day"] == {"id": dsa_day3.id, "day_number": 3, "title": "Sliding Window"}
+    assert saved_by_code["FULLSTACK"]["progress"]["next_day"] is None
+
+    res = client.get("/api/v1/student/domains")
+    assert res.status_code == 200, res.text
+    data = res.json()["data"]
+    by_code = {item["code"]: item for item in data["enrolled"]}
+    assert by_code["DSA"]["progress"] == {
+        "published_days": 2,
+        "completed_days": 1,
+        "percent": 50,
+        "next_day": {"id": dsa_day3.id, "day_number": 3, "title": "Sliding Window"},
+    }
+    assert by_code["FULLSTACK"]["progress"] == {
+        "published_days": 1,
+        "completed_days": 1,
+        "percent": 100,
+        "next_day": None,
+    }
+    assert by_code["DSA"]["enrolled_at"] is not None
+    assert {item["code"] for item in data["available"]} == {"AIML", "EMBEDDED"}

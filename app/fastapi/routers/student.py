@@ -62,6 +62,7 @@ from app.services.portal import (
     business_date,
     can_submit_daily_task,
     domain_progress,
+    domain_progress_map,
     enrolled_domain_ids,
     enrolled_domains,
     find_ledger_entry,
@@ -269,6 +270,29 @@ def list_domains(user: User = Depends(get_current_user)):
     return ok([{**domain_public(d), "enrolled": d.id in enrolled} for d in domains])
 
 
+def _enrolled_domain_items(student_id: int, domains: list[Domain]) -> list[dict]:
+    if not domains:
+        return []
+    domain_ids = [d.id for d in domains]
+    progress_by_domain = domain_progress_map(student_id, domain_ids)
+    enrolled_at_map = {
+        row.domain_id: iso(row.enrolled_at)
+        for row in StudentDomainEnrollment.query.filter(
+            StudentDomainEnrollment.student_id == student_id,
+            StudentDomainEnrollment.is_active.is_(True),
+            StudentDomainEnrollment.domain_id.in_(domain_ids),
+        ).all()
+    }
+    return [
+        {
+            **domain_public(d),
+            "enrolled_at": enrolled_at_map.get(d.id),
+            "progress": progress_by_domain[d.id],
+        }
+        for d in domains
+    ]
+
+
 @router.get("/student/domains")
 def my_domains(user: User = Depends(require_roles("student"))):
     domains = enrolled_domains(user.id)
@@ -276,9 +300,7 @@ def my_domains(user: User = Depends(require_roles("student"))):
     max_optional = int(getattr(Config, "MAX_OPTIONAL_DOMAINS", 2))
     return ok(
         {
-            "enrolled": [
-                {**domain_public(d), "progress": domain_progress(user.id, d.id)} for d in domains
-            ],
+            "enrolled": _enrolled_domain_items(user.id, domains),
             "available": [domain_public(d) for d in all_domains if d.id not in {x.id for x in domains}],
             "max_optional": max_optional,
         }
@@ -350,10 +372,7 @@ def select_domains(payload: SelectDomainsPayload, user: User = Depends(require_r
     return ok(
         {
             "message": "Domain selection saved.",
-            "enrolled": [
-                {**domain_public(d), "progress": domain_progress(user.id, d.id)}
-                for d in enrolled_domains(user.id)
-            ],
+            "enrolled": _enrolled_domain_items(user.id, enrolled_domains(user.id)),
         }
     )
 

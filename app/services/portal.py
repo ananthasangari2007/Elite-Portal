@@ -341,6 +341,75 @@ def domain_progress(student_id: int, domain_id: int) -> dict:
     }
 
 
+def domain_progress_map(student_id: int, domain_ids: list[int]) -> dict[int, dict]:
+    """Return batched learning-day progress and next incomplete day per domain."""
+    if not domain_ids:
+        return {}
+
+    pub_counts: dict[int, int] = {}
+    for dom_id, cnt in (
+        db.session.query(LearningDay.domain_id, func.count(LearningDay.id))
+        .filter(LearningDay.domain_id.in_(domain_ids), LearningDay.status == "published")
+        .group_by(LearningDay.domain_id)
+        .all()
+    ):
+        pub_counts[dom_id] = int(cnt)
+
+    comp_counts: dict[int, int] = {}
+    for dom_id, cnt in (
+        db.session.query(LearningDay.domain_id, func.count(func.distinct(LearningDay.id)))
+        .join(ContentCompletion, ContentCompletion.learning_day_id == LearningDay.id)
+        .filter(
+            LearningDay.domain_id.in_(domain_ids),
+            ContentCompletion.student_id == student_id,
+            ContentCompletion.is_day_complete.is_(True),
+        )
+        .group_by(LearningDay.domain_id)
+        .all()
+    ):
+        comp_counts[dom_id] = int(cnt)
+
+    candidate_days = (
+        LearningDay.query.filter(
+            LearningDay.domain_id.in_(domain_ids),
+            LearningDay.status.in_(["published", "locked"]),
+        )
+        .order_by(LearningDay.domain_id.asc(), LearningDay.day_number.asc())
+        .all()
+    )
+    completed_day_ids: set[int] = set()
+    if candidate_days:
+        completed_day_ids = {
+            c.learning_day_id
+            for c in ContentCompletion.query.filter(
+                ContentCompletion.student_id == student_id,
+                ContentCompletion.is_day_complete.is_(True),
+                ContentCompletion.learning_day_id.in_([d.id for d in candidate_days]),
+            ).all()
+        }
+
+    next_by_domain: dict[int, dict] = {}
+    for day in candidate_days:
+        if day.domain_id not in next_by_domain and day.id not in completed_day_ids:
+            next_by_domain[day.domain_id] = {
+                "id": day.id,
+                "day_number": day.day_number,
+                "title": day.title,
+            }
+
+    result: dict[int, dict] = {}
+    for dom_id in domain_ids:
+        published = pub_counts.get(dom_id, 0)
+        completed = comp_counts.get(dom_id, 0)
+        result[dom_id] = {
+            "published_days": published,
+            "completed_days": completed,
+            "percent": round((completed / published) * 100) if published else 0,
+            "next_day": next_by_domain.get(dom_id),
+        }
+    return result
+
+
 def _streak_summary(student_id: int) -> dict:
     today = business_date()
     week_start = today - timedelta(days=6)
@@ -636,57 +705,7 @@ def student_leaderboard_ranks(student_id: int) -> dict:
 def student_dashboard(student_id: int) -> dict:
     domains = enrolled_domains(student_id)
     domain_ids = [d.id for d in domains]
-
-    pub_counts = {}
-    comp_counts = {}
-    next_by_domain: dict[int, dict] = {}
-    if domain_ids:
-        for dom_id, cnt in (
-            db.session.query(LearningDay.domain_id, func.count(LearningDay.id))
-            .filter(LearningDay.domain_id.in_(domain_ids), LearningDay.status == "published")
-            .group_by(LearningDay.domain_id)
-            .all()
-        ):
-            pub_counts[dom_id] = int(cnt)
-
-        for dom_id, cnt in (
-            db.session.query(LearningDay.domain_id, func.count(func.distinct(LearningDay.id)))
-            .join(ContentCompletion, ContentCompletion.learning_day_id == LearningDay.id)
-            .filter(
-                LearningDay.domain_id.in_(domain_ids),
-                ContentCompletion.student_id == student_id,
-                ContentCompletion.is_day_complete.is_(True),
-            )
-            .group_by(LearningDay.domain_id)
-            .all()
-        ):
-            comp_counts[dom_id] = int(cnt)
-
-        candidate_days = (
-            LearningDay.query.filter(
-                LearningDay.domain_id.in_(domain_ids),
-                LearningDay.status.in_(["published", "locked"]),
-            )
-            .order_by(LearningDay.domain_id.asc(), LearningDay.day_number.asc())
-            .all()
-        )
-        completed_day_ids = set()
-        if candidate_days:
-            completed_day_ids = {
-                c.learning_day_id
-                for c in ContentCompletion.query.filter(
-                    ContentCompletion.student_id == student_id,
-                    ContentCompletion.is_day_complete.is_(True),
-                    ContentCompletion.learning_day_id.in_([d.id for d in candidate_days]),
-                ).all()
-            }
-        for day in candidate_days:
-            if day.domain_id not in next_by_domain and day.id not in completed_day_ids:
-                next_by_domain[day.domain_id] = {
-                    "id": day.id,
-                    "day_number": day.day_number,
-                    "title": day.title,
-                }
+    progress_by_domain = domain_progress_map(student_id, domain_ids)
 
     progress = [
         {
@@ -695,12 +714,7 @@ def student_dashboard(student_id: int) -> dict:
             "name": d.name,
             "color": d.color,
             "icon": d.icon,
-            "published_days": pub_counts.get(d.id, 0),
-            "completed_days": comp_counts.get(d.id, 0),
-            "percent": round((comp_counts.get(d.id, 0) / pub_counts[d.id]) * 100)
-            if pub_counts.get(d.id, 0)
-            else 0,
-            "next_day": next_by_domain.get(d.id),
+            **progress_by_domain[d.id],
         }
         for d in domains
     ]
