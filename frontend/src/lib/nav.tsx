@@ -6,6 +6,7 @@ import {
   ClipboardCheck,
   ClipboardList,
   Code2,
+  FileCheck2,
   FileSearch,
   Gauge,
   GraduationCap,
@@ -43,6 +44,7 @@ export const NAV: Record<Role, NavSection[]> = {
       title: "My progress",
       items: [
         { label: "My Domain", to: "/student/domains", icon: Layers },
+        { label: "My Results", to: "/student/results", icon: FileCheck2 },
         { label: "Points & Rewards", to: "/student/points", icon: Award },
         { label: "Leaderboard", to: "/student/leaderboard", icon: TrendingUp },
       ],

@@ -73,6 +73,7 @@ from app.services.portal import (
     points_breakdown,
     student_dashboard,
     student_leaderboard_ranks,
+    student_results,
     submit_daily_task,
 )
 from app.services.practice import (
@@ -1303,3 +1304,22 @@ def run_standalone_compiler(
     user: User = Depends(require_roles("student")),
 ):
     return ok(run_free_compiler(payload.language, payload.code, stdin=payload.stdin or ""))
+
+
+@router.get("/student/results")
+def get_student_results(
+    domain_id: Optional[int] = Query(None),
+    status: Optional[str] = Query(None),
+    assessment_type: Optional[str] = Query(None),
+    user: User = Depends(require_roles("student")),
+):
+    if domain_id is not None:
+        _require_domain(user, domain_id)
+    return ok(
+        student_results(
+            user.id,
+            domain_id=domain_id,
+            status_filter=status,
+            assessment_type=assessment_type,
+        )
+    )

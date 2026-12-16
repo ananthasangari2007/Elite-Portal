@@ -11,6 +11,7 @@ from zoneinfo import ZoneInfo
 
 from sqlalchemy import func, or_
 from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import joinedload
 
 from app import db
 from app.models import (
@@ -1137,4 +1138,137 @@ def admin_dashboard() -> dict:
             "email": "configured" if _get_cfg("MAIL_SERVER") else "not-configured",
             "timezone": _get_cfg("INSTITUTION_TIMEZONE", "Asia/Kolkata"),
         },
+    }
+
+
+def student_results(
+    student_id: int,
+    *,
+    domain_id: int | None = None,
+    status_filter: str | None = None,
+    assessment_type: str | None = None,
+) -> dict:
+    """Return latest completed attempt per assessment for a student, honoring visibility policies."""
+    attempts = (
+        AssessmentAttempt.query.options(
+            joinedload(AssessmentAttempt.assessment).joinedload(Assessment.domain)
+        )
+        .filter(
+            AssessmentAttempt.student_id == student_id,
+            AssessmentAttempt.status != "in_progress",
+        )
+        .order_by(
+            AssessmentAttempt.submitted_at.desc().nullslast(),
+            AssessmentAttempt.id.desc(),
+        )
+        .all()
+    )
+
+    latest_by_assessment: dict[int, AssessmentAttempt] = {}
+    attempt_counts: dict[int, int] = {}
+    for attempt in attempts:
+        aid = attempt.assessment_id
+        attempt_counts[aid] = attempt_counts.get(aid, 0) + 1
+        if aid not in latest_by_assessment:
+            latest_by_assessment[aid] = attempt
+
+    enrolled = enrolled_domains(student_id)
+    domain_map: dict[int, dict] = {
+        d.id: {"id": d.id, "code": d.code, "name": d.name} for d in enrolled
+    }
+
+    all_items: list[dict] = []
+    for attempt in latest_by_assessment.values():
+        assessment = attempt.assessment
+        if assessment is None:
+            continue
+        domain = assessment.domain
+        if domain is not None and domain.id not in domain_map:
+            domain_map[domain.id] = {"id": domain.id, "code": domain.code, "name": domain.name}
+
+        policy = (assessment.show_results_after or "submission").lower()
+        if policy == "never":
+            visibility = "hidden"
+        elif policy == "grading" and attempt.status != "graded":
+            visibility = "pending_grading"
+        else:
+            visibility = "released"
+
+        total_marks = (
+            attempt.total_marks
+            if attempt.total_marks is not None
+            else (assessment.total_marks or 0)
+        )
+        released = visibility == "released"
+        score = attempt.score if released else None
+        percent = (
+            round((score / total_marks) * 100)
+            if released and score is not None and total_marks > 0
+            else None
+        )
+
+        all_items.append(
+            {
+                "attempt_id": attempt.id,
+                "assessment_id": attempt.assessment_id,
+                "title": assessment.title,
+                "assessment_type": assessment.assessment_type,
+                "domain_id": assessment.domain_id,
+                "domain": domain.name if domain else None,
+                "domain_code": domain.code if domain else None,
+                "status": attempt.status,
+                "result_visibility": visibility,
+                "can_view_detail": released,
+                "score": score,
+                "total_marks": total_marks,
+                "percent": percent,
+                "feedback": attempt.feedback if released else None,
+                "time_taken_seconds": attempt.time_taken_seconds,
+                "attempts_count": attempt_counts.get(attempt.assessment_id, 1),
+                "attended": bool(attempt.attended),
+                "locked_points": int(attempt.locked_points or 0),
+                "attendance_points": int(attempt.attendance_points or 0),
+                "total_points_awarded": int(attempt.total_points_awarded or 0),
+                "points_rule_applied": attempt.points_rule_applied,
+                "show_results_after": policy,
+                "show_correct_answers": bool(assessment.show_correct_answers),
+                "started_at": iso(attempt.started_at),
+                "submitted_at": iso(attempt.submitted_at),
+                "graded_at": iso(attempt.graded_at),
+            }
+        )
+
+    percents = [
+        item["percent"]
+        for item in all_items
+        if item["result_visibility"] == "released" and item["percent"] is not None
+    ]
+    summary = {
+        "total_results": len(all_items),
+        "released_count": sum(1 for item in all_items if item["result_visibility"] == "released"),
+        "graded_count": sum(1 for item in all_items if item["status"] == "graded"),
+        "pending_count": sum(1 for item in all_items if item["result_visibility"] == "pending_grading"),
+        "hidden_count": sum(1 for item in all_items if item["result_visibility"] == "hidden"),
+        "average_percent": round(sum(percents) / len(percents)) if percents else None,
+        "best_percent": max(percents) if percents else None,
+        "total_points_awarded": sum(item["total_points_awarded"] for item in all_items),
+    }
+
+    status_clean = (status_filter or "").strip().lower() or None
+    type_clean = (assessment_type or "").strip().lower() or None
+
+    filtered = []
+    for item in all_items:
+        if domain_id is not None and item["domain_id"] != domain_id:
+            continue
+        if status_clean and item["status"] != status_clean and item["result_visibility"] != status_clean:
+            continue
+        if type_clean and item["assessment_type"] != type_clean:
+            continue
+        filtered.append(item)
+
+    return {
+        "summary": summary,
+        "domains": list(domain_map.values()),
+        "results": filtered,
     }
