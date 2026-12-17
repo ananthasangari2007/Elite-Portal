@@ -86,6 +86,7 @@ from app.services.practice import (
     submit_practice_code,
 )
 from app.services.preferences import get_settings, update_settings
+from app.services.insights import student_insights
 from app.services.rewards import student_rewards
 from config import Config
 
@@ -286,6 +287,11 @@ def my_points(user: User = Depends(require_roles("student"))):
             ],
         }
     )
+
+
+@router.get("/student/insights")
+def my_insights(user: User = Depends(require_roles("student"))):
+    return ok(student_insights(user.id))
 
 
 @router.get("/student/rewards")

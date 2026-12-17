@@ -47,6 +47,7 @@ export const NAV: Record<Role, NavSection[]> = {
       items: [
         { label: "My Domain", to: "/student/domains", icon: Layers },
         { label: "My Results", to: "/student/results", icon: FileCheck2 },
+        { label: "Insights", to: "/student/insights", icon: BarChart3 },
         { label: "Points & Rewards", to: "/student/points", icon: Award },
         { label: "Leaderboard", to: "/student/leaderboard", icon: TrendingUp },
       ],

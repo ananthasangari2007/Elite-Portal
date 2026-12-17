@@ -27,6 +27,7 @@ const PracticeDomain = lazy(() => import("./pages/student/PracticeDomain"));
 const PracticeSolve = lazy(() => import("./pages/student/PracticeSolve"));
 const FreeCompiler = lazy(() => import("./pages/student/FreeCompiler"));
 const MyResults = lazy(() => import("./pages/student/MyResults"));
+const StudentInsights = lazy(() => import("./pages/student/Insights"));
 const Bookings = lazy(() => import("./pages/student/Bookings"));
 const ResultDetail = lazy(() => import("./pages/student/ResultDetail"));
 const StudentPoints = lazy(() => import("./pages/student/Points"));
@@ -192,6 +193,14 @@ export default function App() {
             element={
               <ProtectedRoute roles={["student"]}>
                 <MyResults />
+              </ProtectedRoute>
+            }
+          />
+          <Route
+            path="/student/insights"
+            element={
+              <ProtectedRoute roles={["student"]}>
+                <StudentInsights />
               </ProtectedRoute>
             }
           />
