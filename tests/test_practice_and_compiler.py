@@ -288,18 +288,28 @@ def test_run_samples_caps_at_three_and_marks_failures(client):
     assert data["results"][1]["actual"] == "5"
 
 
-def test_run_samples_compile_error_skips_rest(client):
-    qid = _student_and_question(
-        client,
-        test_cases=[
-            {"input_data": "", "expected_output": "1", "is_sample": True, "display_order": 1},
-            {"input_data": "", "expected_output": "2", "is_sample": True, "display_order": 2},
-        ],
-    )
-    data = _run(client, qid, language="cpp", code="int main( {", mode="samples").json()["data"]
-    assert data["results"][0]["status"] == "compile_error"
-    assert data["results"][1]["status"] == "skipped"
-    assert data["results"][1]["passed"] is False
+def test_compile_error_skips_remaining_cases_without_running_them(monkeypatch):
+    # Stubbed runner: the skip behaviour must not depend on a compiler being installed.
+    from app.services import code_runner
+
+    calls = []
+
+    def fake_run_code(language, code, stdin="", timeout_seconds=5.0):
+        calls.append(stdin)
+        return {"status": "compile_error", "stdout": "", "stderr": "boom", "execution_time_ms": 1, "exit_code": 1}
+
+    monkeypatch.setattr(code_runner, "run_code", fake_run_code)
+    cases = [{"input_data": str(n), "expected_output": "1", "is_hidden": False} for n in (1, 2, 3)]
+
+    out = code_runner.evaluate_test_cases("cpp", "int main( {", cases, stop_on_compile_error=True)
+
+    assert len(calls) == 1
+    assert [r["status"] for r in out["results"]] == ["compile_error", "skipped", "skipped"]
+    assert all(r["passed"] is False for r in out["results"])
+
+    calls.clear()
+    code_runner.evaluate_test_cases("cpp", "int main( {", cases)
+    assert len(calls) == 3  # default behaviour (Submit, assessments) still runs every case
 
 
 def test_run_without_mode_keeps_custom_shape(client):
