@@ -85,6 +85,7 @@ from app.services.practice import (
     run_practice_code,
     submit_practice_code,
 )
+from app.services.rewards import student_rewards
 from config import Config
 
 logger = logging.getLogger("elite_portal.student_router")
@@ -284,6 +285,11 @@ def my_points(user: User = Depends(require_roles("student"))):
             ],
         }
     )
+
+
+@router.get("/student/rewards")
+def my_rewards(user: User = Depends(require_roles("student"))):
+    return ok(student_rewards(user.id))
 
 
 @router.get("/domains")
