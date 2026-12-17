@@ -1,7 +1,10 @@
 """Server-enforced proctoring: fatal events end the test, warning events share one counter."""
+from datetime import datetime
+
 from app.database import db
 from app.models import AssessmentAttempt, PointTransaction
-from tests.helpers import login, make_attempt, make_user
+from app.services.proctoring import record_integrity_event
+from tests.helpers import assign, domain, login, make_attempt, make_user, seed_domains
 
 
 def _setup(client, email="s@test.com", **kwargs):
@@ -110,3 +113,53 @@ def test_never_policy_still_shows_reason(client):
     data = res.json()["data"]
     assert "fullscreen" in data["terminated_reason"]
     assert data.get("review", []) == []
+
+
+def _terminated_attempt(email, event, *, extra=()):
+    """Create a student's attempt and end it through the service, like the route does."""
+    student = make_user(email, "student")
+    attempt_id = make_attempt(student).id
+    attempt = db.session.get(AssessmentAttempt, attempt_id)
+    for name in (*extra, event):
+        record_integrity_event(attempt, name)
+    return attempt_id
+
+
+def test_admin_lists_terminated_attempts_newest_first(client):
+    older = _terminated_attempt("old@test.com", "fullscreen_exit")
+    newer = _terminated_attempt(
+        "new@test.com", "screen_share_stopped", extra=("screen_share_stopped",) * 3 + ("mouse_wiggle",)
+    )
+    normal_student = make_user("fine@test.com", "student")
+    normal_id = make_attempt(normal_student).id
+    normal = db.session.get(AssessmentAttempt, normal_id)
+    normal.status, normal.score = "graded", 7
+    db.session.get(AssessmentAttempt, older).graded_at = datetime(2026, 1, 1)
+    db.session.get(AssessmentAttempt, newer).graded_at = datetime(2026, 1, 2)
+    db.session.commit()
+    make_user("admin@test.com", "admin")
+    assert login(client, "admin@test.com", "admin").status_code == 200
+
+    res = client.get("/api/v1/admin/proctoring/terminated")
+    assert res.status_code == 200, res.text
+    items = res.json()["data"]
+    assert [i["attempt_id"] for i in items] == [newer, older]
+    first = items[0]
+    assert first["student"]["email"] == "new@test.com"
+    assert first["assessment"]["title"] == "Sample Assessment"
+    assert first["reason"].startswith("screen_share_stopped")
+    assert first["warnings_used"] == 4  # three warnings plus the one that ended it; mouse_wiggle is not counted
+    assert [e["event"] for e in first["events"]][-1] == "screen_share_stopped"
+    assert items[1]["warnings_used"] == 0
+    assert res.json()["meta"]["total"] == 2
+
+
+def test_terminated_report_requires_admin(client):
+    seed_domains()
+    for email, role in (("stu@test.com", "student"), ("fac@test.com", "faculty")):
+        user = make_user(email, role)
+        if role == "faculty":
+            assign(user, domain("DSA"), "faculty")
+        client.cookies.clear()
+        assert login(client, email, role).status_code == 200
+        assert client.get("/api/v1/admin/proctoring/terminated").status_code == 403

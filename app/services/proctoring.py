@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from app.database import db
+from app.fastapi.utils import paginate
 from app.models import AssessmentAttempt
 from app.services.portal import iso, now_utc
 
@@ -61,3 +62,26 @@ def record_integrity_event(attempt: AssessmentAttempt, event: str) -> dict:
             result["action"] = "warn"
     db.session.commit()
     return result
+
+
+def list_terminated_attempts(page: int, per_page: int) -> dict:
+    """Attempts proctoring ended, newest first, for the admin report."""
+    query = AssessmentAttempt.query.filter(AssessmentAttempt.terminated_reason.isnot(None)).order_by(
+        AssessmentAttempt.graded_at.desc()
+    )
+    paged = paginate(query, page=page, per_page=per_page)
+    items = []
+    for a in paged["items"]:
+        events = a.integrity_flags or []
+        items.append(
+            {
+                "attempt_id": a.id,
+                "student": {"id": a.student.id, "name": a.student.name, "email": a.student.email},
+                "assessment": {"id": a.assessment.id, "title": a.assessment.title},
+                "reason": a.terminated_reason,
+                "ended_at": iso(a.graded_at),
+                "warnings_used": sum(1 for e in events if e.get("event") in WARNING_EVENTS),
+                "events": events,
+            }
+        )
+    return {"items": items, "meta": paged["meta"]}
