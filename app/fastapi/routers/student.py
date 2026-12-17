@@ -85,6 +85,7 @@ from app.services.practice import (
     run_practice_code,
     submit_practice_code,
 )
+from app.services.proctoring import record_integrity_event
 from app.services.preferences import get_settings, update_settings
 from app.services.insights import student_insights
 from app.services.profile import own_profile
@@ -886,11 +887,7 @@ def integrity_event(attempt_id: int, payload: IntegrityPayload, user: User = Dep
     if attempt is None or attempt.student_id != user.id:
         raise ApiError("Attempt not found.", 404, "not_found")
     event = (payload.event or "unknown")[:80]
-    flags = list(attempt.integrity_flags or [])
-    flags.append({"event": event, "at": iso(now_utc())})
-    attempt.integrity_flags = flags
-    db.session.commit()
-    return ok({"recorded": True, "note": "Integrity signals require human review and never change scores automatically."})
+    return ok(record_integrity_event(attempt, event))
 
 
 @router.get("/attempts/{attempt_id}/result")
@@ -901,16 +898,20 @@ def attempt_result(attempt_id: int, user: User = Depends(require_roles("student"
     if attempt.status == "in_progress":
         raise ApiError("This attempt is not submitted yet.", 409, "in_progress")
 
+    # A terminated student is always told why, whatever the release policy says.
+    terminated = bool(attempt.terminated_reason)
     policy = attempt.assessment.show_results_after
-    if policy == "never":
-        raise ApiError("Results for this assessment are not released.", 403, "results_hidden")
-    if policy == "grading" and attempt.status != "graded":
-        raise ApiError("Results will be available after grading.", 403, "results_pending")
+    if not terminated:
+        if policy == "never":
+            raise ApiError("Results for this assessment are not released.", 403, "results_hidden")
+        if policy == "grading" and attempt.status != "graded":
+            raise ApiError("Results will be available after grading.", 403, "results_pending")
 
     detail = attempt_public(attempt, include_detail=True)
-    detail["show_correct_answers"] = bool(attempt.assessment.show_correct_answers)
+    show_correct = bool(attempt.assessment.show_correct_answers) and not terminated
+    detail["show_correct_answers"] = show_correct
     detail["review"] = []
-    if attempt.assessment.show_correct_answers:
+    if show_correct:
         for answer in attempt.answers:
             detail["review"].append(
                 {

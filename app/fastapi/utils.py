@@ -358,6 +358,7 @@ def attempt_public(attempt, include_detail: bool = False) -> dict:
         "attendance_points": attempt.attendance_points,
         "total_points_awarded": attempt.total_points_awarded,
         "points_rule_applied": attempt.points_rule_applied,
+        "terminated_reason": attempt.terminated_reason,
     }
     if include_detail:
         data["answers"] = [
