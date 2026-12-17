@@ -3,6 +3,7 @@ import { Link } from "react-router-dom";
 import { ArrowLeft, Terminal } from "lucide-react";
 import { api, ApiError } from "../../lib/api";
 import { PageHeader } from "../../components/ui";
+import { cachedSettings } from "../../lib/preferences";
 import {
   CodeWorkspace,
   PRACTICE_LANGUAGES,
@@ -14,8 +15,8 @@ import { useToast } from "../../components/ui/Toast";
 
 export default function FreeCompiler() {
   const { push } = useToast();
-  const [language, setLanguage] = useState<string>("python");
-  const [code, setCode] = useState<string>(starterForLanguage("python"));
+  const [language, setLanguage] = useState<string>(() => cachedSettings().default_language);
+  const [code, setCode] = useState<string>(() => starterForLanguage(cachedSettings().default_language));
   const [stdin, setStdin] = useState<string>("Hello Elite Portal");
   const [running, setRunning] = useState(false);
   const [result, setResult] = useState<CodeRunResult | null>(null);

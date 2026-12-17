@@ -56,6 +56,7 @@ export const NAV: Record<Role, NavSection[]> = {
         { label: "Requests", to: "/requests", icon: MessageSquare },
         { label: "Notifications", to: "/notifications", icon: Bell },
         { label: "Profile", to: "/profile", icon: UserCog },
+        { label: "Settings", to: "/student/settings", icon: Settings },
       ],
     },
   ],

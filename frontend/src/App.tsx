@@ -31,6 +31,7 @@ const ResultDetail = lazy(() => import("./pages/student/ResultDetail"));
 const StudentPoints = lazy(() => import("./pages/student/Points"));
 const Leaderboard = lazy(() => import("./pages/student/Leaderboard"));
 const MyAppeals = lazy(() => import("./pages/student/Appeals"));
+const StudentSettings = lazy(() => import("./pages/student/Settings"));
 
 const CoordinatorDashboard = lazy(() => import("./pages/coordinator/Dashboard"));
 const ContentBuilder = lazy(() => import("./pages/coordinator/ContentBuilder"));
@@ -96,6 +97,14 @@ export default function App() {
           <Route path="/requests" element={<RequestsPage />} />
           <Route path="/profile" element={<ProfilePage />} />
 
+          <Route
+            path="/student/settings"
+            element={
+              <ProtectedRoute roles={["student"]}>
+                <StudentSettings />
+              </ProtectedRoute>
+            }
+          />
           <Route
             path="/student"
             element={

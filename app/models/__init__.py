@@ -50,8 +50,10 @@ from app.models.practice import (
     PracticeTestCase,
     PracticeSubmission,
 )
+from app.models.preference import UserPreference
 
 __all__ = [
+    "UserPreference",
     "User", "PasswordResetToken",
     "Task", "PointTransaction", "PointRule", "Submission",
     "SupportMessage", "EliteSprintBid", "EliteSprintSession",

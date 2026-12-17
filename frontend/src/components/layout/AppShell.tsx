@@ -6,6 +6,7 @@ import { PORTAL_HOME, useAuth } from "../../lib/auth";
 import { NAV, ROLE_META } from "../../lib/nav";
 import { useApi } from "../../lib/hooks";
 import { api } from "../../lib/api";
+import { applySettings, resetDisplay, type Settings } from "../../lib/preferences";
 import { Avatar } from "../ui";
 import { useToast } from "../ui/Toast";
 
@@ -20,6 +21,12 @@ export default function AppShell() {
   const { data: notifications, reload } = useApi<any[]>("/notifications");
 
   const role = user!.role;
+  // Display preferences are a student feature; staff always see the default look.
+  const { data: settings } = useApi<Settings>(role === "student" ? "/student/settings" : null);
+  useEffect(() => {
+    if (role !== "student") resetDisplay();
+    else if (settings) applySettings(settings);
+  }, [role, settings]);
   const sections = NAV[role];
   const meta0 = ROLE_META[role];
   const unread = useMemo(() => (notifications || []).filter((n) => !n.is_read).length, [notifications]);

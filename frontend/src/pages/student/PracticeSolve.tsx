@@ -17,6 +17,7 @@ import {
   ErrorState,
   PageLoader,
 } from "../../components/ui";
+import { cachedSettings } from "../../lib/preferences";
 import {
   CodeWorkspace,
   PRACTICE_LANGUAGES,
@@ -129,11 +130,14 @@ export default function PracticeSolve() {
     if (hydratedId === data.question.id) return;
 
     const allowed = data.question.allowed_languages;
+    const preferred = cachedSettings().default_language;
     const defaultLang =
       (data.submission?.language &&
       (!allowed.length || allowed.includes(data.submission.language))
         ? data.submission.language
-        : allowed[0]) || "python";
+        : allowed.includes(preferred) || !allowed.length
+          ? preferred
+          : allowed[0]) || "python";
 
     setLanguage(defaultLang);
     if (data.submission?.code) {

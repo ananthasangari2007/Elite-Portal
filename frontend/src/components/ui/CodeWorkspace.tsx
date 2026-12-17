@@ -2,6 +2,7 @@ import { useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "r
 import { Play, RotateCcw, Send, Terminal } from "lucide-react";
 import clsx from "clsx";
 import { humanize } from "../../lib/format";
+import { cachedSettings } from "../../lib/preferences";
 import { Badge } from "./index";
 
 export interface CodeRunResult {
@@ -144,6 +145,9 @@ export function CodeWorkspace({
   showResultsTab?: boolean;
 }) {
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  // Cached copy of the student's editor settings; refreshed on every page load.
+  const { editor_font_size: fontSize, tab_size: tabSize, word_wrap: wordWrap } = cachedSettings();
+  const tabText = " ".repeat(tabSize);
   const [cursor, setCursor] = useState({ line: 1, col: 1 });
 
   const languages = useMemo(() => {
@@ -168,10 +172,10 @@ export function CodeWorkspace({
 
     if (e.key === "Tab") {
       e.preventDefault();
-      const next = value.slice(0, selectionStart) + "    " + value.slice(selectionEnd);
+      const next = value.slice(0, selectionStart) + tabText + value.slice(selectionEnd);
       onCodeChange(next);
       setTimeout(() => {
-        el.selectionStart = el.selectionEnd = selectionStart + 4;
+        el.selectionStart = el.selectionEnd = selectionStart + tabText.length;
         updateCursor(el);
       }, 0);
       return;
@@ -185,9 +189,9 @@ export function CodeWorkspace({
       let indent = match ? match[1] : "";
       const trimmed = currentLine.trim();
       if (language === "python" && trimmed.endsWith(":")) {
-        indent += "    ";
+        indent += tabText;
       } else if (language !== "python" && trimmed.endsWith("{")) {
-        indent += "    ";
+        indent += tabText;
       }
       const next = value.slice(0, selectionStart) + "\n" + indent + value.slice(selectionEnd);
       onCodeChange(next);
@@ -268,7 +272,7 @@ export function CodeWorkspace({
       </div>
 
       {/* Editor Surface */}
-      <div className="relative bg-slate-950">
+      <div className="relative bg-slate-950" data-keep-colors>
         <textarea
           ref={textareaRef}
           aria-label="Code editor"
@@ -281,7 +285,9 @@ export function CodeWorkspace({
           onClick={(e) => updateCursor(e.currentTarget)}
           onKeyUp={(e) => updateCursor(e.currentTarget)}
           spellCheck={false}
-          className="h-72 w-full resize-y bg-slate-950 p-4 font-mono text-sm leading-relaxed text-slate-100 outline-none placeholder:text-slate-500 sm:h-80"
+          wrap={wordWrap ? "soft" : "off"}
+          style={{ fontSize }}
+          className={clsx("h-72 w-full resize-y bg-slate-950 p-4 font-mono leading-relaxed text-slate-100 outline-none placeholder:text-slate-500 sm:h-80", !wordWrap && "overflow-x-auto whitespace-pre")}
           placeholder={`Write your ${activeMeta.label} code here...`}
         />
         <div className="flex items-center justify-between border-t border-slate-800 bg-slate-900 px-4 py-1.5 font-mono text-[11px] text-slate-400">

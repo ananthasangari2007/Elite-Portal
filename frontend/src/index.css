@@ -120,3 +120,34 @@
 .animate-card-in {
   animation: cardFadeIn 0.6s cubic-bezier(0.16, 1, 0.3, 1) forwards;
 }
+
+/* Student display preferences (see lib/preferences.ts). */
+html.theme-dark {
+  /* Inverting the page and then restoring media keeps every Tailwind colour in step
+     without a dark: variant on each component. */
+  filter: invert(1) hue-rotate(180deg);
+  background: #fff;
+}
+html.theme-dark img,
+html.theme-dark video,
+html.theme-dark canvas,
+html.theme-dark iframe,
+html.theme-dark [data-keep-colors] {
+  filter: invert(1) hue-rotate(180deg);
+}
+html.high-contrast .text-slate-400,
+html.high-contrast .text-slate-500 {
+  color: #334155;
+}
+html.high-contrast .border-slate-200,
+html.high-contrast .border-slate-100 {
+  border-color: #64748b;
+}
+html.reduce-motion *,
+html.reduce-motion *::before,
+html.reduce-motion *::after {
+  animation-duration: 0.01ms !important;
+  animation-iteration-count: 1 !important;
+  transition-duration: 0.01ms !important;
+  scroll-behavior: auto !important;
+}

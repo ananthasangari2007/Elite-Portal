@@ -85,6 +85,7 @@ from app.services.practice import (
     run_practice_code,
     submit_practice_code,
 )
+from app.services.preferences import get_settings, update_settings
 from app.services.rewards import student_rewards
 from config import Config
 
@@ -290,6 +291,16 @@ def my_points(user: User = Depends(require_roles("student"))):
 @router.get("/student/rewards")
 def my_rewards(user: User = Depends(require_roles("student"))):
     return ok(student_rewards(user.id))
+
+
+@router.get("/student/settings")
+def my_settings(user: User = Depends(require_roles("student"))):
+    return ok(get_settings(user.id))
+
+
+@router.patch("/student/settings")
+def update_my_settings(payload: dict[str, Any], user: User = Depends(require_roles("student"))):
+    return ok(update_settings(user.id, payload))
 
 
 @router.get("/domains")

@@ -4,7 +4,10 @@ import { BrowserRouter } from "react-router-dom";
 import App from "./App";
 import { AuthProvider } from "./lib/auth";
 import { ToastProvider } from "./components/ui/Toast";
+import { applySettings, cachedSettings } from "./lib/preferences";
 import "./index.css";
+
+applySettings(cachedSettings());
 
 ReactDOM.createRoot(document.getElementById("root")!).render(
   <React.StrictMode>
