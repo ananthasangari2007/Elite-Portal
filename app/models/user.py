@@ -29,6 +29,12 @@ class User(db.Model):
     preferred_domain = db.Column(db.String(120))
     avatar_url = db.Column(db.String(500))
     bio = db.Column(db.Text)
+    # Public profile (F29). skills and education are JSON text; see app/services/profile.py.
+    handle = db.Column(db.String(30), unique=True, index=True)
+    headline = db.Column(db.String(160))
+    skills = db.Column(db.Text)
+    education = db.Column(db.Text)
+    profile_visibility = db.Column(db.String(20), default="signed_in", nullable=False, server_default="signed_in")
     # Password reset
     reset_token = db.Column(db.String(100), index=True)
     reset_token_expires = db.Column(db.DateTime)

@@ -117,6 +117,14 @@ def paginate(
 
 
 # ── Serializers ───────────────────────────────────────────────────────────
+def _json_list(raw) -> list:
+    try:
+        value = json.loads(raw) if raw else []
+    except (TypeError, ValueError):
+        return []
+    return value if isinstance(value, list) else []
+
+
 def user_public(user) -> dict:
     return {
         "id": user.id,
@@ -130,6 +138,11 @@ def user_public(user) -> dict:
         "section": user.section,
         "avatar_url": user.avatar_url,
         "bio": user.bio,
+        "handle": user.handle,
+        "headline": user.headline,
+        "skills": _json_list(user.skills),
+        "education": _json_list(user.education),
+        "profile_visibility": user.profile_visibility,
         "linkedin_url": user.linkedin_url,
         "github_url": user.github_url,
         "leetcode_url": user.leetcode_url,

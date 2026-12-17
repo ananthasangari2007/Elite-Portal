@@ -25,6 +25,7 @@ from app.fastapi.utils import json_body, ok, user_public
 from app.models.domain import DomainAssignment
 from app.models.user import PasswordResetToken, User
 from app.services.portal import audit, enrolled_domains, now_utc
+from app.services.profile import apply_profile_extras
 from app.services.roster import (
     RosterUnavailable,
     lookup_student,
@@ -457,6 +458,8 @@ def update_profile(data: dict = Depends(json_body), user: User = Depends(get_cur
             user.year = int(data["year"])
         except (TypeError, ValueError):
             raise ApiError("Year must be a number.", 400, "invalid_year")
+
+    apply_profile_extras(user, data)
 
     if not user.name:
         raise ApiError("Name cannot be empty.", 400, "invalid_name")

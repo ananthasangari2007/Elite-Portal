@@ -14,6 +14,7 @@ const ResetPasswordPage = lazy(() => import("./pages/auth/ResetPasswordPage"));
 const NotificationsPage = lazy(() => import("./pages/common/NotificationsPage"));
 const RequestsPage = lazy(() => import("./pages/common/RequestsPage"));
 const ProfilePage = lazy(() => import("./pages/common/ProfilePage"));
+const PublicProfile = lazy(() => import("./pages/common/PublicProfile"));
 
 const StudentDashboard = lazy(() => import("./pages/student/Dashboard"));
 const LearningPathPage = lazy(() => import("./pages/student/LearningPath"));
@@ -78,6 +79,8 @@ export default function App() {
         <Route path="/register" element={<RegisterPage />} />
         <Route path="/forgot-password" element={<ForgotPasswordPage />} />
         <Route path="/reset-password" element={<ResetPasswordPage />} />
+        {/* Public profile handles its own visibility, so it sits outside ProtectedRoute. */}
+        <Route path="/u/:handle" element={<PublicProfile />} />
 
         {/* Standalone Fullscreen Assessment Runner (isolated from AppShell) */}
         <Route

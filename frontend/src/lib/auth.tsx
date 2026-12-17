@@ -18,6 +18,8 @@ export type User = {
   designation?: string | null;
   employee_id?: string | null;
   avatar_url?: string | null;
+  handle?: string | null;
+  headline?: string | null;
   approval_status?: string;
   is_active?: boolean;
 };

@@ -16,6 +16,7 @@ from app.fastapi.utils import iso, ok
 from app.models.platform import Notification, RequestMessage, StudentRequest, TaskEvidence
 from app.models.user import User
 from app.services.portal import notify, now_utc
+from app.services.profile import public_profile
 from app.services.roster import roster_enabled
 from app.services.storage import (
     ALLOWED_EXTENSIONS,
@@ -31,6 +32,11 @@ from config import Config
 logger = logging.getLogger("elite_portal.common_router")
 
 router = APIRouter(prefix="/api/v1", tags=["common"])
+
+
+@router.get("/profiles/{handle}")
+def get_public_profile(handle: str, viewer: Optional[User] = Depends(get_current_user_optional)):
+    return ok(public_profile(handle, viewer))
 
 
 class MessagePayload(BaseModel):
