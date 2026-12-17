@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { Link } from "react-router-dom";
-import { ArrowLeft, Terminal } from "lucide-react";
+import { ArrowLeft } from "lucide-react";
 import { api, ApiError } from "../../lib/api";
 import { PageHeader } from "../../components/ui";
 import { cachedSettings } from "../../lib/preferences";
@@ -75,25 +75,6 @@ export default function FreeCompiler() {
           </Link>
         }
       />
-
-      <div className="flex flex-wrap items-center gap-2 rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-xs text-slate-600 shadow-card">
-        <Terminal className="h-4 w-4 shrink-0 text-brand-600" />
-        <span>Supported runtimes:</span>
-        {PRACTICE_LANGUAGES.map((lang) => (
-          <button
-            key={lang.id}
-            type="button"
-            onClick={() => handleLanguageChange(lang.id)}
-            className={
-              language === lang.id
-                ? "rounded-full bg-brand-600 px-2.5 py-0.5 font-medium text-white"
-                : "rounded-full bg-slate-100 px-2.5 py-0.5 font-medium text-slate-700 hover:bg-slate-200"
-            }
-          >
-            {lang.label}
-          </button>
-        ))}
-      </div>
 
       <CodeWorkspace
         language={language}

@@ -4,6 +4,7 @@ import clsx from "clsx";
 import { humanize } from "../../lib/format";
 import { cachedSettings } from "../../lib/preferences";
 import { Badge } from "./index";
+import SplitPane from "./SplitPane";
 
 // CodeMirror is heavy, so it loads only when an editor is on screen.
 const CodeEditor = lazy(() => import("./CodeEditor"));
@@ -35,7 +36,7 @@ export interface SampleRunResponse {
   results: SampleCaseResult[];
 }
 
-export type OutputTab = "samples" | "console" | "results";
+export type OutputTab = "samples" | "console" | "input" | "results";
 
 export interface LanguageOption {
   id: "python" | "c" | "cpp" | "java" | "javascript";
@@ -131,6 +132,15 @@ export function isDefaultStarterCode(
   return templates.some((tpl) => tpl.trim() === trimmed);
 }
 
+// Short rail labels; the full name is the button title.
+const RAIL_LABEL: Record<LanguageOption["id"], string> = {
+  python: "Py",
+  c: "C",
+  cpp: "C++",
+  java: "Java",
+  javascript: "JS",
+};
+
 export function CodeWorkspace({
   allowedLanguages,
   language,
@@ -186,8 +196,15 @@ export function CodeWorkspace({
     languages.find((l) => l.id === language) || PRACTICE_LANGUAGES[0];
 
   const hasSamples = samplesOutput !== undefined && samplesOutput !== null;
-  // Without a samples tab, a stale "samples" value falls back to the console view.
-  const showConsole = outputTab === "console" || (!hasSamples && outputTab === "samples");
+  // The free compiler passes no tab handler, so it keeps its own tab state.
+  const [localTab, setLocalTab] = useState<OutputTab>("console");
+  const tab = onOutputTabChange ? outputTab : localTab;
+  const setTab = onOutputTabChange ?? setLocalTab;
+  // A tab that is not offered (no samples, no results) falls back to Output.
+  const shownTab: OutputTab =
+    (tab === "samples" && !hasSamples) || (tab === "results" && !(showResultsTab && extraOutput))
+      ? "console"
+      : tab;
 
   const busy = running || submitting;
   const runTone = !runResult
@@ -197,200 +214,202 @@ export function CodeWorkspace({
       : runResult.status === "time_limit_exceeded"
         ? "amber"
         : "red";
+  const tabs: { id: OutputTab; label: string }[] = [
+    { id: "console", label: "Output" },
+    { id: "input", label: "Input" },
+    ...(hasSamples ? [{ id: "samples" as const, label: "Test cases" }] : []),
+    ...(showResultsTab ? [{ id: "results" as const, label: hasSamples ? "Results" : "Test Results" }] : []),
+  ];
+
+  function run() {
+    // Output is where a run lands, so leave the Input tab after pressing Run.
+    if (shownTab === "input") setTab("console");
+    onRun();
+  }
 
   return (
-    <div className="flex min-w-0 flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-card">
-      {/* Toolbar */}
-      <div className="flex flex-wrap items-center justify-between gap-2.5 border-b border-slate-200 bg-slate-50 px-4 py-3">
-        <div className="flex flex-wrap items-center gap-2">
-          <label htmlFor="practice-lang-select" className="sr-only">
-            Programming language
-          </label>
-          <select
-            id="practice-lang-select"
-            value={activeMeta.id}
-            onChange={(e) => onLanguageChange(e.target.value)}
+    <div className="flex min-w-0 flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-card lg:flex-row">
+      {/* Language rail: always dark, like the editor beside it */}
+      <div
+        data-keep-colors
+        role="group"
+        aria-label="Programming language"
+        className="flex shrink-0 gap-1 overflow-x-auto bg-slate-900 p-1.5 lg:w-14 lg:flex-col lg:overflow-visible"
+      >
+        {languages.map((lang) => (
+          <button
+            key={lang.id}
+            type="button"
+            title={lang.label}
+            aria-label={lang.label}
+            aria-pressed={lang.id === activeMeta.id}
             disabled={busy}
-            className="rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-sm font-medium text-slate-800 focus:border-brand-400 focus:outline-none focus:ring-2 focus:ring-brand-500/20"
+            onClick={() => onLanguageChange(lang.id)}
+            className={clsx(
+              "flex h-10 min-w-10 items-center justify-center rounded-lg px-2 font-mono text-xs font-semibold transition-colors lg:w-full",
+              lang.id === activeMeta.id
+                ? "bg-brand-600 text-white"
+                : "text-slate-400 hover:bg-slate-800 hover:text-slate-100"
+            )}
           >
-            {languages.map((lang) => (
-              <option key={lang.id} value={lang.id}>
-                {lang.label}
-              </option>
-            ))}
-          </select>
-          <span className="rounded-lg bg-slate-200/70 px-2.5 py-1 font-mono text-xs text-slate-600">
+            {RAIL_LABEL[lang.id]}
+          </button>
+        ))}
+      </div>
+
+      <div className="flex min-w-0 flex-1 flex-col">
+        {/* Top strip: file tab on the left, actions on the right */}
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 bg-slate-50 px-3 py-2">
+          <span className="rounded-lg bg-white px-2.5 py-1 font-mono text-xs text-slate-700 ring-1 ring-slate-200">
             {activeMeta.filename}
           </span>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-2">
-          <button
-            type="button"
-            onClick={onReset}
-            disabled={busy}
-            className="btn-secondary !px-3 !py-1.5 text-xs"
-            title="Reset code to starter template"
-          >
-            <RotateCcw className="h-3.5 w-3.5" />
-            Reset
-          </button>
-          <button
-            type="button"
-            onClick={onRun}
-            disabled={busy}
-            className="btn-secondary !border-brand-200 !bg-brand-50 !px-3.5 !py-1.5 text-xs !text-brand-700 hover:!bg-brand-100"
-          >
-            <Play className="h-3.5 w-3.5" />
-            {running ? "Running..." : "Run code"}
-          </button>
-          {onSubmit && (
+          <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
-              onClick={onSubmit}
+              onClick={onReset}
               disabled={busy}
-              className="btn-primary !px-3.5 !py-1.5 text-xs"
+              className="btn-secondary !px-3 !py-1.5 text-xs"
+              title="Reset code to starter template"
             >
-              <Send className="h-3.5 w-3.5" />
-              {submitting ? "Submitting..." : "Submit"}
+              <RotateCcw className="h-3.5 w-3.5" />
+              Reset
             </button>
-          )}
-        </div>
-      </div>
-
-      {/* Editor Surface */}
-      <div className="relative bg-slate-950" data-keep-colors>
-        <Suspense fallback={<div className="h-72 w-full bg-slate-950 sm:h-80" />}>
-          <CodeEditor
-            value={code}
-            onChange={onCodeChange}
-            language={activeMeta.id}
-            fontSize={fontSize}
-            tabSize={tabSize}
-            wordWrap={wordWrap}
-            onCursorChange={setCursor}
-          />
-        </Suspense>
-        <div className="flex items-center justify-between border-t border-slate-800 bg-slate-900 px-4 py-1.5 font-mono text-[11px] text-slate-400">
-          <span>{activeMeta.label}</span>
-          <span>
-            Ln {cursor.line}, Col {cursor.col}
-          </span>
-        </div>
-      </div>
-
-      {/* Stdin & Output */}
-      <div className="border-t border-slate-200 bg-slate-50/70 p-4">
-        <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-center gap-3">
-            {hasSamples && (
-              <button
-                type="button"
-                onClick={() => onOutputTabChange?.("samples")}
-                className={clsx(
-                  "text-xs font-semibold uppercase tracking-wider",
-                  outputTab === "samples" ? "text-slate-900" : "text-slate-400 hover:text-slate-600"
-                )}
-              >
-                Test cases
-              </button>
-            )}
             <button
               type="button"
-              onClick={() => onOutputTabChange?.("console")}
-              className={clsx(
-                "text-xs font-semibold uppercase tracking-wider",
-                outputTab === "console" || (!hasSamples && outputTab === "samples")
-                  ? "text-slate-900"
-                  : "text-slate-400 hover:text-slate-600"
-              )}
+              onClick={run}
+              disabled={busy}
+              className="btn-secondary !border-brand-200 !bg-brand-50 !px-3.5 !py-1.5 text-xs !text-brand-700 hover:!bg-brand-100"
             >
-              {hasSamples ? "Custom input" : "Console Output"}
+              <Play className="h-3.5 w-3.5" />
+              {running ? "Running..." : "Run code"}
             </button>
-            {showResultsTab && (
+            {onSubmit && (
               <button
                 type="button"
-                onClick={() => onOutputTabChange?.("results")}
-                className={clsx(
-                  "text-xs font-semibold uppercase tracking-wider",
-                  outputTab === "results" ? "text-brand-700" : "text-slate-400 hover:text-slate-600"
-                )}
+                onClick={onSubmit}
+                disabled={busy}
+                className="btn-primary !px-3.5 !py-1.5 text-xs"
               >
-                {hasSamples ? "Results" : "Test Results"}
+                <Send className="h-3.5 w-3.5" />
+                {submitting ? "Submitting..." : "Submit"}
               </button>
             )}
           </div>
-          {runResult && showConsole && (
-            <div className="flex items-center gap-2">
-              <Badge tone={runTone}>{humanize(runResult.status)}</Badge>
-              <span className="text-[11px] text-slate-400">{runResult.execution_time_ms} ms</span>
-            </div>
-          )}
         </div>
 
-        {hasSamples && outputTab === "samples" ? (
-          samplesOutput
-        ) : outputTab === "results" && extraOutput ? (
-          extraOutput
-        ) : (
-          <div className="grid gap-4 md:grid-cols-2">
-            <div className="min-w-0">
-              <label
-                htmlFor="practice-stdin"
-                className="mb-1.5 block text-xs font-semibold uppercase tracking-wider text-slate-500"
-              >
-                Custom Input (stdin)
-              </label>
-              <textarea
-                id="practice-stdin"
-                value={stdin}
-                onChange={(e) => onStdinChange(e.target.value)}
-                rows={5}
-                spellCheck={false}
-                placeholder="Enter standard input for Run code..."
-                className="w-full rounded-xl border border-slate-200 bg-white p-3 font-mono text-xs text-slate-800 outline-none focus:border-brand-400 focus:ring-2 focus:ring-brand-500/20"
-              />
+        <SplitPane
+          initialLeftPct={58}
+          left={
+            <div className="bg-slate-950" data-keep-colors>
+              <div className="h-80 lg:h-[30rem]">
+                <Suspense fallback={<div className="h-full w-full bg-slate-950" />}>
+                  <CodeEditor
+                    value={code}
+                    onChange={onCodeChange}
+                    language={activeMeta.id}
+                    fontSize={fontSize}
+                    tabSize={tabSize}
+                    wordWrap={wordWrap}
+                    onCursorChange={setCursor}
+                  />
+                </Suspense>
+              </div>
+              <div className="flex items-center justify-between border-t border-slate-800 bg-slate-900 px-4 py-1.5 font-mono text-[11px] text-slate-400">
+                <span>{activeMeta.label}</span>
+                <span>
+                  Ln {cursor.line}, Col {cursor.col}
+                </span>
+              </div>
             </div>
-
-            <div className="min-w-0">
-              <p className="mb-1.5 text-xs font-semibold uppercase tracking-wider text-slate-500">
-                Console Output
-              </p>
-              <div className="min-h-[112px] rounded-xl border border-slate-200 bg-white p-3 font-mono text-xs">
-                {!runResult ? (
-                  <div className="flex h-20 items-center gap-2 text-slate-400">
-                    <Terminal className="h-4 w-4 shrink-0" />
-                    <span>Click Run code to see stdout and errors here.</span>
+          }
+          right={
+            <div className="flex h-full min-h-64 flex-col border-t border-slate-200 bg-slate-50/70 lg:border-t-0">
+              <div className="flex items-center justify-between gap-2 border-b border-slate-200 px-3">
+                <div role="tablist" className="flex items-center gap-4">
+                  {tabs.map((t) => (
+                    <button
+                      key={t.id}
+                      type="button"
+                      role="tab"
+                      aria-selected={shownTab === t.id}
+                      onClick={() => setTab(t.id)}
+                      className={clsx(
+                        "-mb-px border-b-2 py-2.5 text-xs font-semibold uppercase tracking-wider",
+                        shownTab === t.id
+                          ? "border-brand-600 text-slate-900"
+                          : "border-transparent text-slate-400 hover:text-slate-600"
+                      )}
+                    >
+                      {t.label}
+                    </button>
+                  ))}
+                </div>
+                {runResult && shownTab === "console" && (
+                  <div className="flex items-center gap-2">
+                    <Badge tone={runTone}>{humanize(runResult.status)}</Badge>
+                    <span className="text-[11px] text-slate-400">{runResult.execution_time_ms} ms</span>
                   </div>
+                )}
+              </div>
+
+              <div className="max-h-96 min-h-0 flex-1 overflow-auto p-3 lg:max-h-[30rem]">
+                {shownTab === "samples" ? (
+                  samplesOutput
+                ) : shownTab === "results" && extraOutput ? (
+                  extraOutput
+                ) : shownTab === "input" ? (
+                  <>
+                    <label htmlFor="practice-stdin" className="sr-only">
+                      Custom input (stdin)
+                    </label>
+                    <textarea
+                      id="practice-stdin"
+                      value={stdin}
+                      onChange={(e) => onStdinChange(e.target.value)}
+                      rows={8}
+                      spellCheck={false}
+                      placeholder="Enter standard input for Run code..."
+                      className="w-full rounded-xl border border-slate-200 bg-white p-3 font-mono text-xs text-slate-800 outline-none focus:border-brand-400 focus:ring-2 focus:ring-brand-500/20"
+                    />
+                  </>
                 ) : (
-                  <div className="space-y-2">
-                    {runResult.stdout && (
-                      <div>
-                        <p className="text-[10px] font-semibold uppercase text-slate-400">stdout</p>
-                        <pre className="mt-0.5 whitespace-pre-wrap break-words text-slate-800">
-                          {runResult.stdout}
-                        </pre>
+                  <div className="font-mono text-xs">
+                    {!runResult ? (
+                      <div className="flex items-center gap-2 py-6 text-slate-400">
+                        <Terminal className="h-4 w-4 shrink-0" />
+                        <span>Click Run code to see stdout and errors here.</span>
                       </div>
-                    )}
-                    {runResult.stderr && (
-                      <div>
-                        <p className="text-[10px] font-semibold uppercase text-red-500">stderr</p>
-                        <pre className="mt-0.5 whitespace-pre-wrap break-words text-red-600">
-                          {runResult.stderr}
-                        </pre>
+                    ) : (
+                      <div className="space-y-2">
+                        {runResult.stdout && (
+                          <div>
+                            <p className="text-[10px] font-semibold uppercase text-slate-400">stdout</p>
+                            <pre className="mt-0.5 whitespace-pre-wrap break-words text-slate-800">
+                              {runResult.stdout}
+                            </pre>
+                          </div>
+                        )}
+                        {runResult.stderr && (
+                          <div>
+                            <p className="text-[10px] font-semibold uppercase text-red-500">stderr</p>
+                            <pre className="mt-0.5 whitespace-pre-wrap break-words text-red-600">
+                              {runResult.stderr}
+                            </pre>
+                          </div>
+                        )}
+                        {!runResult.stdout && !runResult.stderr && (
+                          <p className="text-slate-400">
+                            Process exited with code {runResult.exit_code} (no output).
+                          </p>
+                        )}
                       </div>
-                    )}
-                    {!runResult.stdout && !runResult.stderr && (
-                      <p className="text-slate-400">
-                        Process exited with code {runResult.exit_code} (no output).
-                      </p>
                     )}
                   </div>
                 )}
               </div>
             </div>
-          </div>
-        )}
+          }
+        />
       </div>
     </div>
   );

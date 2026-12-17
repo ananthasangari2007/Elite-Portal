@@ -217,7 +217,7 @@ export default function PracticeSolve() {
 
   async function handleRun() {
     // Run follows the active tab; the Results tab has nothing to run, so it falls back to samples.
-    const customRun = outputTab === "console";
+    const customRun = outputTab === "console" || outputTab === "input";
     setRunning(true);
     if (!customRun) setOutputTab("samples");
     try {
@@ -476,7 +476,7 @@ export default function PracticeSolve() {
 
       <div className="grid gap-5 lg:grid-cols-12">
         {/* Problem description */}
-        <div className="min-w-0 lg:col-span-5">
+        <div className="min-w-0 lg:col-span-4">
           <Card className="space-y-5">
             <div>
               <div className="flex flex-wrap items-center gap-2">
@@ -542,7 +542,7 @@ export default function PracticeSolve() {
                         type="button"
                         onClick={() => {
                           setStdin(sc.input_data);
-                          setOutputTab("console");
+                          setOutputTab("input");
                           push(`Loaded Example ${idx + 1} input into stdin.`, "info");
                         }}
                         className="inline-flex items-center gap-1 rounded border border-slate-200 bg-white px-2 py-0.5 text-[11px] font-medium text-slate-600 transition hover:bg-slate-100"
@@ -601,7 +601,7 @@ export default function PracticeSolve() {
         </div>
 
         {/* Code workspace */}
-        <div className="min-w-0 lg:col-span-7">
+        <div className="min-w-0 lg:col-span-8">
           <CodeWorkspace
             allowedLanguages={question.allowed_languages}
             language={language}

@@ -125,5 +125,6 @@ export default function CodeEditor({
     }
   }, [value]);
 
-  return <div ref={hostRef} className="h-72 w-full overflow-hidden bg-slate-950 sm:h-80" />;
+  // Fills whatever box the parent gives it; the parent owns the height.
+  return <div ref={hostRef} className="h-full w-full overflow-hidden bg-slate-950" />;
 }
