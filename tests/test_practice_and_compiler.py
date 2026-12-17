@@ -234,3 +234,91 @@ def test_practice_validation_and_authoring_guards(client):
         json={"language": "python", "code": "print(1)"},
     )
     assert submit_disallowed.status_code == 400 and submit_disallowed.json()["error"]["code"] == "unsupported_language"
+
+
+def _student_and_question(client, **overrides):
+    """Coordinator creates a question, then the enrolled student is logged in."""
+    seed_domains()
+    coord = make_user("coord@test.com", "coordinator")
+    assign(coord, domain("DSA"), "coordinator")
+    student_id = make_user("s@test.com", "student").id
+    dsa_id = domain("DSA").id
+    db.session.add(StudentDomainEnrollment(student_id=student_id, domain_id=dsa_id, is_active=True))
+    db.session.commit()
+    assert login(client, "coord@test.com", "coordinator").status_code == 200
+    created = _create_question(client, dsa_id, **overrides)
+    assert created.status_code == 201, created.text
+    qid = created.json()["data"]["id"]
+    assert login(client, "s@test.com", "student").status_code == 200
+    return qid
+
+
+def _run(client, qid, **body):
+    return client.post(f"/api/v1/student/practice/questions/{qid}/run", json=body)
+
+
+def test_run_samples_returns_per_case_results(client):
+    qid = _student_and_question(
+        client,
+        test_cases=[
+            {"input_data": "2 3", "expected_output": "5", "is_sample": True, "display_order": 1},
+            {"input_data": "1 1", "expected_output": "2", "is_sample": True, "display_order": 2},
+            {"input_data": "10 20", "expected_output": "30", "is_sample": False},
+        ],
+    )
+    res = _run(client, qid, language="python", code="print(sum(map(int, input().split())))", mode="samples")
+    assert res.status_code == 200, res.text
+    data = res.json()["data"]
+    assert data["mode"] == "samples"
+    assert data["total"] == 2 and data["passed"] == 2 and data["all_passed"] is True
+    assert [r["input"] for r in data["results"]] == ["2 3", "1 1"]
+    assert all("10 20" not in str(r) for r in data["results"])
+
+
+def test_run_samples_caps_at_three_and_marks_failures(client):
+    cases = [
+        {"input_data": "", "expected_output": str(n), "is_sample": True, "display_order": n}
+        for n in (5, 6, 7, 8, 9)
+    ]
+    qid = _student_and_question(client, test_cases=cases)
+    data = _run(client, qid, language="python", code="print(5)", mode="samples").json()["data"]
+    assert data["total"] == 3 and data["passed"] == 1
+    assert data["results"][0]["passed"] is True
+    assert [r["passed"] for r in data["results"][1:]] == [False, False]
+    assert data["results"][1]["actual"] == "5"
+
+
+def test_run_samples_compile_error_skips_rest(client):
+    qid = _student_and_question(
+        client,
+        test_cases=[
+            {"input_data": "", "expected_output": "1", "is_sample": True, "display_order": 1},
+            {"input_data": "", "expected_output": "2", "is_sample": True, "display_order": 2},
+        ],
+    )
+    data = _run(client, qid, language="cpp", code="int main( {", mode="samples").json()["data"]
+    assert data["results"][0]["status"] == "compile_error"
+    assert data["results"][1]["status"] == "skipped"
+    assert data["results"][1]["passed"] is False
+
+
+def test_run_without_mode_keeps_custom_shape(client):
+    qid = _student_and_question(client)
+    data = _run(client, qid, language="python", code="print(sum(map(int, input().split())))", stdin="2 3").json()["data"]
+    assert data["mode"] == "custom"
+    assert data["stdout"].strip() == "5"
+
+
+def test_run_samples_with_no_sample_cases(client):
+    qid = _student_and_question(
+        client,
+        test_cases=[{"input_data": "1", "expected_output": "1", "is_sample": False}],
+    )
+    data = _run(client, qid, language="python", code="print(1)", mode="samples").json()["data"]
+    assert data["total"] == 0 and data["results"] == []
+
+
+def test_run_invalid_mode_rejected(client):
+    qid = _student_and_question(client)
+    res = _run(client, qid, language="python", code="print(1)", mode="bogus")
+    assert res.status_code == 400 and res.json()["error"]["code"] == "invalid_mode"

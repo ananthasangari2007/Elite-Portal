@@ -346,6 +346,7 @@ def run_practice_code(
     language: Optional[str],
     code: Optional[str],
     stdin: Optional[str] = "",
+    mode: str = "custom",
 ) -> dict:
     lang, code_text, stdin_text = validate_code_payload(
         language,
@@ -353,7 +354,21 @@ def run_practice_code(
         stdin=stdin,
         allowed_languages=question.allowed_languages,
     )
-    result = run_code(lang, code_text, stdin=stdin_text, timeout_seconds=5.0)
+    if mode == "samples":
+        # Run only visible sample cases, capped at three, so hidden cases stay hidden until Submit.
+        samples = sorted(
+            (tc for tc in question.test_cases if tc.is_sample),
+            key=lambda t: (t.display_order, t.id),
+        )[:3]
+        cases = [
+            {"input_data": tc.input_data or "", "expected_output": tc.expected_output, "is_hidden": False}
+            for tc in samples
+        ]
+        result = evaluate_test_cases(lang, code_text, cases, stop_on_compile_error=True)
+        result["mode"] = "samples"
+    else:
+        result = run_code(lang, code_text, stdin=stdin_text, timeout_seconds=5.0)
+        result["mode"] = "custom"
     sub = _upsert_submission(student_id, question.id, lang, code_text)
     sub.last_run_at = now_utc()
     if sub.solved_at is not None:

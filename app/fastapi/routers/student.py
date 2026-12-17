@@ -111,6 +111,7 @@ class RunCodePayload(BaseModel):
     code: Optional[str] = ""
     stdin: Optional[str] = ""
     custom_input: Optional[str] = ""
+    mode: Optional[str] = "custom"
 
 
 class SubmitCodePayload(BaseModel):
@@ -1310,8 +1311,11 @@ def run_practice_question(
     if q is None or q.status != "published":
         raise ApiError("Practice question not found.", 404, "not_found")
     _require_domain(user, q.domain_id)
+    mode = payload.mode or "custom"
+    if mode not in ("samples", "custom"):
+        raise ApiError("Mode must be 'samples' or 'custom'.", 400, "invalid_mode")
     stdin = payload.stdin if payload.stdin else (payload.custom_input or "")
-    return ok(run_practice_code(user.id, q, payload.language, payload.code, stdin=stdin))
+    return ok(run_practice_code(user.id, q, payload.language, payload.code, stdin=stdin, mode=mode))
 
 
 @router.post("/student/practice/questions/{question_id}/submit", dependencies=[Depends(rate_limit("practice_submit", 20, 60))])

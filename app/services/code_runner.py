@@ -485,10 +485,16 @@ def run_code(language: str, code: str, stdin: str = "", timeout_seconds: float =
             }
 
 
-def evaluate_test_cases(language: str, code: str, test_cases: list) -> dict:
+def evaluate_test_cases(
+    language: str,
+    code: str,
+    test_cases: list,
+    stop_on_compile_error: bool = False,
+) -> dict:
     results = []
     passed = 0
     total = len(test_cases)
+    compile_failed = False
 
     for i, tc in enumerate(test_cases, start=1):
         input_data = (tc.input_data if hasattr(tc, "input_data") else tc.get("input_data")) or ""
@@ -497,11 +503,29 @@ def evaluate_test_cases(language: str, code: str, test_cases: list) -> dict:
         ) or ""
         is_hidden = bool(tc.is_hidden if hasattr(tc, "is_hidden") else tc.get("is_hidden"))
 
+        if compile_failed:
+            # The code cannot compile, so recompiling for every case would only repeat the same error.
+            results.append(
+                {
+                    "case_number": i,
+                    "passed": False,
+                    "status": "skipped",
+                    "input": "<Hidden>" if is_hidden else input_data,
+                    "expected": "<Hidden>" if is_hidden else expected_output.strip(),
+                    "actual": "",
+                    "error": None,
+                    "execution_time_ms": 0,
+                }
+            )
+            continue
+
         run_res = run_code(language, code, stdin=input_data, timeout_seconds=5.0)
         actual = (run_res.get("stdout") or "").strip()
         expected = expected_output.strip()
 
         is_passed = run_res.get("status") == "success" and actual == expected
+        if stop_on_compile_error and run_res.get("status") == "compile_error":
+            compile_failed = True
         if is_passed:
             passed += 1
 
