@@ -1,9 +1,12 @@
-import { useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import { lazy, Suspense, useMemo, useState, type ReactNode } from "react";
 import { Play, RotateCcw, Send, Terminal } from "lucide-react";
 import clsx from "clsx";
 import { humanize } from "../../lib/format";
 import { cachedSettings } from "../../lib/preferences";
 import { Badge } from "./index";
+
+// CodeMirror is heavy, so it loads only when an editor is on screen.
+const CodeEditor = lazy(() => import("./CodeEditor"));
 
 export interface CodeRunResult {
   status: string;
@@ -144,10 +147,8 @@ export function CodeWorkspace({
   onOutputTabChange?: (tab: "console" | "results") => void;
   showResultsTab?: boolean;
 }) {
-  const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   // Cached copy of the student's editor settings; refreshed on every page load.
   const { editor_font_size: fontSize, tab_size: tabSize, word_wrap: wordWrap } = cachedSettings();
-  const tabText = " ".repeat(tabSize);
   const [cursor, setCursor] = useState({ line: 1, col: 1 });
 
   const languages = useMemo(() => {
@@ -159,48 +160,6 @@ export function CodeWorkspace({
 
   const activeMeta =
     languages.find((l) => l.id === language) || PRACTICE_LANGUAGES[0];
-
-  function updateCursor(el: HTMLTextAreaElement) {
-    const before = el.value.slice(0, el.selectionStart);
-    const lines = before.split("\n");
-    setCursor({ line: lines.length, col: lines[lines.length - 1].length + 1 });
-  }
-
-  function handleKeyDown(e: KeyboardEvent<HTMLTextAreaElement>) {
-    const el = e.currentTarget;
-    const { selectionStart, selectionEnd, value } = el;
-
-    if (e.key === "Tab") {
-      e.preventDefault();
-      const next = value.slice(0, selectionStart) + tabText + value.slice(selectionEnd);
-      onCodeChange(next);
-      setTimeout(() => {
-        el.selectionStart = el.selectionEnd = selectionStart + tabText.length;
-        updateCursor(el);
-      }, 0);
-      return;
-    }
-
-    if (e.key === "Enter") {
-      e.preventDefault();
-      const lineStart = value.lastIndexOf("\n", selectionStart - 1) + 1;
-      const currentLine = value.slice(lineStart, selectionStart);
-      const match = currentLine.match(/^(\s*)/);
-      let indent = match ? match[1] : "";
-      const trimmed = currentLine.trim();
-      if (language === "python" && trimmed.endsWith(":")) {
-        indent += tabText;
-      } else if (language !== "python" && trimmed.endsWith("{")) {
-        indent += tabText;
-      }
-      const next = value.slice(0, selectionStart) + "\n" + indent + value.slice(selectionEnd);
-      onCodeChange(next);
-      setTimeout(() => {
-        el.selectionStart = el.selectionEnd = selectionStart + 1 + indent.length;
-        updateCursor(el);
-      }, 0);
-    }
-  }
 
   const busy = running || submitting;
   const runTone = !runResult
@@ -273,23 +232,17 @@ export function CodeWorkspace({
 
       {/* Editor Surface */}
       <div className="relative bg-slate-950" data-keep-colors>
-        <textarea
-          ref={textareaRef}
-          aria-label="Code editor"
-          value={code}
-          onChange={(e) => {
-            onCodeChange(e.target.value);
-            updateCursor(e.currentTarget);
-          }}
-          onKeyDown={handleKeyDown}
-          onClick={(e) => updateCursor(e.currentTarget)}
-          onKeyUp={(e) => updateCursor(e.currentTarget)}
-          spellCheck={false}
-          wrap={wordWrap ? "soft" : "off"}
-          style={{ fontSize }}
-          className={clsx("h-72 w-full resize-y bg-slate-950 p-4 font-mono leading-relaxed text-slate-100 outline-none placeholder:text-slate-500 sm:h-80", !wordWrap && "overflow-x-auto whitespace-pre")}
-          placeholder={`Write your ${activeMeta.label} code here...`}
-        />
+        <Suspense fallback={<div className="h-72 w-full bg-slate-950 sm:h-80" />}>
+          <CodeEditor
+            value={code}
+            onChange={onCodeChange}
+            language={activeMeta.id}
+            fontSize={fontSize}
+            tabSize={tabSize}
+            wordWrap={wordWrap}
+            onCursorChange={setCursor}
+          />
+        </Suspense>
         <div className="flex items-center justify-between border-t border-slate-800 bg-slate-900 px-4 py-1.5 font-mono text-[11px] text-slate-400">
           <span>{activeMeta.label}</span>
           <span>
