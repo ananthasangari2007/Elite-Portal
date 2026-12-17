@@ -16,6 +16,27 @@ export interface CodeRunResult {
   exit_code: number;
 }
 
+export interface SampleCaseResult {
+  case_number: number;
+  passed: boolean;
+  status: string;
+  input: string;
+  expected: string;
+  actual: string;
+  error: string | null;
+  execution_time_ms: number;
+}
+
+export interface SampleRunResponse {
+  mode: "samples";
+  passed: number;
+  total: number;
+  all_passed: boolean;
+  results: SampleCaseResult[];
+}
+
+export type OutputTab = "samples" | "console" | "results";
+
 export interface LanguageOption {
   id: "python" | "c" | "cpp" | "java" | "javascript";
   label: string;
@@ -125,6 +146,7 @@ export function CodeWorkspace({
   submitting = false,
   runResult,
   extraOutput,
+  samplesOutput,
   outputTab = "console",
   onOutputTabChange,
   showResultsTab = false,
@@ -143,8 +165,10 @@ export function CodeWorkspace({
   submitting?: boolean;
   runResult?: CodeRunResult | null;
   extraOutput?: ReactNode;
-  outputTab?: "console" | "results";
-  onOutputTabChange?: (tab: "console" | "results") => void;
+  // Only the practice page passes this; without it the Test cases tab stays hidden (free compiler).
+  samplesOutput?: ReactNode;
+  outputTab?: OutputTab;
+  onOutputTabChange?: (tab: OutputTab) => void;
   showResultsTab?: boolean;
 }) {
   // Cached copy of the student's editor settings; refreshed on every page load.
@@ -160,6 +184,10 @@ export function CodeWorkspace({
 
   const activeMeta =
     languages.find((l) => l.id === language) || PRACTICE_LANGUAGES[0];
+
+  const hasSamples = samplesOutput !== undefined && samplesOutput !== null;
+  // Without a samples tab, a stale "samples" value falls back to the console view.
+  const showConsole = outputTab === "console" || (!hasSamples && outputTab === "samples");
 
   const busy = running || submitting;
   const runTone = !runResult
@@ -252,96 +280,117 @@ export function CodeWorkspace({
       </div>
 
       {/* Stdin & Output */}
-      <div className="grid gap-4 border-t border-slate-200 bg-slate-50/70 p-4 md:grid-cols-2">
-        <div className="min-w-0">
-          <label
-            htmlFor="practice-stdin"
-            className="mb-1.5 block text-xs font-semibold uppercase tracking-wider text-slate-500"
-          >
-            Custom Input (stdin)
-          </label>
-          <textarea
-            id="practice-stdin"
-            value={stdin}
-            onChange={(e) => onStdinChange(e.target.value)}
-            rows={5}
-            spellCheck={false}
-            placeholder="Enter standard input for Run code..."
-            className="w-full rounded-xl border border-slate-200 bg-white p-3 font-mono text-xs text-slate-800 outline-none focus:border-brand-400 focus:ring-2 focus:ring-brand-500/20"
-          />
-        </div>
-
-        <div className="min-w-0">
-          <div className="mb-1.5 flex items-center justify-between gap-2">
-            <div className="flex items-center gap-2">
+      <div className="border-t border-slate-200 bg-slate-50/70 p-4">
+        <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-3">
+            {hasSamples && (
               <button
                 type="button"
-                onClick={() => onOutputTabChange?.("console")}
+                onClick={() => onOutputTabChange?.("samples")}
                 className={clsx(
                   "text-xs font-semibold uppercase tracking-wider",
-                  outputTab === "console" ? "text-slate-900" : "text-slate-400 hover:text-slate-600"
+                  outputTab === "samples" ? "text-slate-900" : "text-slate-400 hover:text-slate-600"
                 )}
               >
-                Console Output
+                Test cases
               </button>
-              {showResultsTab && (
-                <button
-                  type="button"
-                  onClick={() => onOutputTabChange?.("results")}
-                  className={clsx(
-                    "text-xs font-semibold uppercase tracking-wider",
-                    outputTab === "results" ? "text-brand-700" : "text-slate-400 hover:text-slate-600"
-                  )}
-                >
-                  Test Results
-                </button>
+            )}
+            <button
+              type="button"
+              onClick={() => onOutputTabChange?.("console")}
+              className={clsx(
+                "text-xs font-semibold uppercase tracking-wider",
+                outputTab === "console" || (!hasSamples && outputTab === "samples")
+                  ? "text-slate-900"
+                  : "text-slate-400 hover:text-slate-600"
               )}
-            </div>
-            {runResult && outputTab === "console" && (
-              <div className="flex items-center gap-2">
-                <Badge tone={runTone}>{humanize(runResult.status)}</Badge>
-                <span className="text-[11px] text-slate-400">{runResult.execution_time_ms} ms</span>
-              </div>
+            >
+              {hasSamples ? "Custom input" : "Console Output"}
+            </button>
+            {showResultsTab && (
+              <button
+                type="button"
+                onClick={() => onOutputTabChange?.("results")}
+                className={clsx(
+                  "text-xs font-semibold uppercase tracking-wider",
+                  outputTab === "results" ? "text-brand-700" : "text-slate-400 hover:text-slate-600"
+                )}
+              >
+                {hasSamples ? "Results" : "Test Results"}
+              </button>
             )}
           </div>
-
-          {outputTab === "results" && extraOutput ? (
-            extraOutput
-          ) : (
-            <div className="min-h-[112px] rounded-xl border border-slate-200 bg-white p-3 font-mono text-xs">
-              {!runResult ? (
-                <div className="flex h-20 items-center gap-2 text-slate-400">
-                  <Terminal className="h-4 w-4 shrink-0" />
-                  <span>Click Run code to see stdout and errors here.</span>
-                </div>
-              ) : (
-                <div className="space-y-2">
-                  {runResult.stdout && (
-                    <div>
-                      <p className="text-[10px] font-semibold uppercase text-slate-400">stdout</p>
-                      <pre className="mt-0.5 whitespace-pre-wrap break-words text-slate-800">
-                        {runResult.stdout}
-                      </pre>
-                    </div>
-                  )}
-                  {runResult.stderr && (
-                    <div>
-                      <p className="text-[10px] font-semibold uppercase text-red-500">stderr</p>
-                      <pre className="mt-0.5 whitespace-pre-wrap break-words text-red-600">
-                        {runResult.stderr}
-                      </pre>
-                    </div>
-                  )}
-                  {!runResult.stdout && !runResult.stderr && (
-                    <p className="text-slate-400">
-                      Process exited with code {runResult.exit_code} (no output).
-                    </p>
-                  )}
-                </div>
-              )}
+          {runResult && showConsole && (
+            <div className="flex items-center gap-2">
+              <Badge tone={runTone}>{humanize(runResult.status)}</Badge>
+              <span className="text-[11px] text-slate-400">{runResult.execution_time_ms} ms</span>
             </div>
           )}
         </div>
+
+        {hasSamples && outputTab === "samples" ? (
+          samplesOutput
+        ) : outputTab === "results" && extraOutput ? (
+          extraOutput
+        ) : (
+          <div className="grid gap-4 md:grid-cols-2">
+            <div className="min-w-0">
+              <label
+                htmlFor="practice-stdin"
+                className="mb-1.5 block text-xs font-semibold uppercase tracking-wider text-slate-500"
+              >
+                Custom Input (stdin)
+              </label>
+              <textarea
+                id="practice-stdin"
+                value={stdin}
+                onChange={(e) => onStdinChange(e.target.value)}
+                rows={5}
+                spellCheck={false}
+                placeholder="Enter standard input for Run code..."
+                className="w-full rounded-xl border border-slate-200 bg-white p-3 font-mono text-xs text-slate-800 outline-none focus:border-brand-400 focus:ring-2 focus:ring-brand-500/20"
+              />
+            </div>
+
+            <div className="min-w-0">
+              <p className="mb-1.5 text-xs font-semibold uppercase tracking-wider text-slate-500">
+                Console Output
+              </p>
+              <div className="min-h-[112px] rounded-xl border border-slate-200 bg-white p-3 font-mono text-xs">
+                {!runResult ? (
+                  <div className="flex h-20 items-center gap-2 text-slate-400">
+                    <Terminal className="h-4 w-4 shrink-0" />
+                    <span>Click Run code to see stdout and errors here.</span>
+                  </div>
+                ) : (
+                  <div className="space-y-2">
+                    {runResult.stdout && (
+                      <div>
+                        <p className="text-[10px] font-semibold uppercase text-slate-400">stdout</p>
+                        <pre className="mt-0.5 whitespace-pre-wrap break-words text-slate-800">
+                          {runResult.stdout}
+                        </pre>
+                      </div>
+                    )}
+                    {runResult.stderr && (
+                      <div>
+                        <p className="text-[10px] font-semibold uppercase text-red-500">stderr</p>
+                        <pre className="mt-0.5 whitespace-pre-wrap break-words text-red-600">
+                          {runResult.stderr}
+                        </pre>
+                      </div>
+                    )}
+                    {!runResult.stdout && !runResult.stderr && (
+                      <p className="text-slate-400">
+                        Process exited with code {runResult.exit_code} (no output).
+                      </p>
+                    )}
+                  </div>
+                )}
+              </div>
+            </div>
+          </div>
+        )}
       </div>
     </div>
   );

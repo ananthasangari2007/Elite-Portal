@@ -24,6 +24,8 @@ import {
   isDefaultStarterCode,
   starterForLanguage,
   type CodeRunResult,
+  type OutputTab,
+  type SampleRunResponse,
 } from "../../components/ui/CodeWorkspace";
 import { useToast } from "../../components/ui/Toast";
 
@@ -123,7 +125,9 @@ export default function PracticeSolve() {
   const [submitting, setSubmitting] = useState(false);
   const [runResult, setRunResult] = useState<CodeRunResult | null>(null);
   const [submitResult, setSubmitResult] = useState<PracticeSubmitResponse | null>(null);
-  const [outputTab, setOutputTab] = useState<"console" | "results">("console");
+  const [sampleRun, setSampleRun] = useState<SampleRunResponse | null>(null);
+  const [selectedCase, setSelectedCase] = useState(0);
+  const [outputTab, setOutputTab] = useState<OutputTab>("samples");
 
   useEffect(() => {
     if (!data) return;
@@ -150,8 +154,10 @@ export default function PracticeSolve() {
       data.sample_cases[0]?.input_data ?? data.question.sample_input ?? "";
     setStdin(firstSample);
     setRunResult(null);
+    setSampleRun(null);
+    setSelectedCase(0);
     setSubmitResult(null);
-    setOutputTab(data.submission?.test_results?.length ? "results" : "console");
+    setOutputTab("samples");
     setHydratedId(data.question.id);
   }, [data, hydratedId]);
 
@@ -203,23 +209,34 @@ export default function PracticeSolve() {
   function handleReset() {
     setCode(starterForLanguage(language, question.starter_code));
     setRunResult(null);
+    setSampleRun(null);
+    setSelectedCase(0);
     const label = PRACTICE_LANGUAGES.find((l) => l.id === language)?.label || language;
     push(`Reset editor to ${label} starter.`, "info");
   }
 
   async function handleRun() {
+    // Run follows the active tab; the Results tab has nothing to run, so it falls back to samples.
+    const customRun = outputTab === "console";
     setRunning(true);
-    setOutputTab("console");
+    if (!customRun) setOutputTab("samples");
     try {
-      const res = await api.post<CodeRunResult>(
-        `/student/practice/questions/${question.id}/run`,
-        {
-          language,
-          code,
-          stdin,
-        }
-      );
-      setRunResult(res);
+      if (customRun) {
+        const res = await api.post<CodeRunResult>(
+          `/student/practice/questions/${question.id}/run`,
+          { language, code, stdin, mode: "custom" }
+        );
+        setRunResult(res);
+      } else {
+        const res = await api.post<SampleRunResponse>(
+          `/student/practice/questions/${question.id}/run`,
+          { language, code, mode: "samples" }
+        );
+        setSampleRun(res);
+        // Jump to the first failing case so the student sees what to fix.
+        const firstFailed = res.results.findIndex((r) => !r.passed);
+        setSelectedCase(firstFailed === -1 ? 0 : firstFailed);
+      }
       invalidateCache("/student/practice");
     } catch (err) {
       const message =
@@ -362,6 +379,82 @@ export default function PracticeSolve() {
     </div>
   ) : null;
 
+  const activeCase = sampleRun?.results[Math.min(selectedCase, (sampleRun?.results.length ?? 1) - 1)];
+  const samplesOutput = !sampleRun ? (
+    <div className="flex min-h-[112px] items-center gap-2 rounded-xl border border-slate-200 bg-white p-3 text-xs text-slate-400">
+      <Terminal className="h-4 w-4 shrink-0" />
+      <span>{running ? "Running sample cases..." : "Run your code to check the sample cases."}</span>
+    </div>
+  ) : sampleRun.total === 0 ? (
+    <div className="rounded-xl border border-slate-200 bg-white p-3 text-xs text-slate-600">
+      This question has no sample cases. Use Custom input to try your code.
+    </div>
+  ) : (
+    <div className="space-y-3">
+      <div className="flex flex-wrap items-center gap-2">
+        <span className="text-sm font-semibold text-slate-800">
+          Passed {sampleRun.passed} of {sampleRun.total}
+        </span>
+        <Badge tone={sampleRun.all_passed ? "green" : "red"}>
+          {sampleRun.all_passed ? "All passed" : "Failed"}
+        </Badge>
+      </div>
+      <div className="flex flex-wrap gap-2">
+        {sampleRun.results.map((r, idx) => (
+          <button
+            key={r.case_number}
+            type="button"
+            onClick={() => setSelectedCase(idx)}
+            className={clsx(
+              "inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-medium transition",
+              r.passed
+                ? "border-emerald-200 bg-emerald-50 text-emerald-700"
+                : r.status === "skipped"
+                  ? "border-slate-200 bg-slate-100 text-slate-500"
+                  : "border-rose-200 bg-rose-50 text-rose-700",
+              idx === selectedCase && "ring-2 ring-brand-500/40"
+            )}
+          >
+            {r.passed ? <CheckCircle2 className="h-3.5 w-3.5" /> : <XCircle className="h-3.5 w-3.5" />}
+            Case {r.case_number}
+          </button>
+        ))}
+      </div>
+      {activeCase &&
+        (activeCase.status === "skipped" ? (
+          <p className="rounded-xl border border-slate-200 bg-white p-3 text-xs text-slate-600">
+            Skipped because the code did not compile.
+          </p>
+        ) : (
+          <div className="space-y-2 rounded-xl border border-slate-200 bg-white p-3">
+            <div className="flex items-center justify-between gap-2 text-[11px] text-slate-500">
+              <span className="font-semibold uppercase tracking-wider">{humanize(activeCase.status)}</span>
+              <span>{activeCase.execution_time_ms} ms</span>
+            </div>
+            {(
+              [
+                ["Input", activeCase.input],
+                ["Expected output", activeCase.expected],
+                ["Your output", activeCase.actual],
+              ] as const
+            ).map(([label, value]) => (
+              <div key={label} className="min-w-0">
+                <div className="text-[10px] font-semibold uppercase tracking-wider text-slate-500">{label}</div>
+                <pre className="mt-1 overflow-x-auto whitespace-pre-wrap break-words rounded-md border border-slate-200 bg-slate-50 p-2 font-mono text-xs text-slate-800">
+                  {value || "(empty)"}
+                </pre>
+              </div>
+            ))}
+            {activeCase.error && (
+              <pre className="overflow-x-auto whitespace-pre-wrap break-words rounded-md border border-rose-200 bg-rose-50 p-2 font-mono text-xs text-rose-700">
+                {activeCase.error}
+              </pre>
+            )}
+          </div>
+        ))}
+    </div>
+  );
+
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -449,6 +542,7 @@ export default function PracticeSolve() {
                         type="button"
                         onClick={() => {
                           setStdin(sc.input_data);
+                          setOutputTab("console");
                           push(`Loaded Example ${idx + 1} input into stdin.`, "info");
                         }}
                         className="inline-flex items-center gap-1 rounded border border-slate-200 bg-white px-2 py-0.5 text-[11px] font-medium text-slate-600 transition hover:bg-slate-100"
@@ -523,6 +617,7 @@ export default function PracticeSolve() {
             submitting={submitting}
             runResult={runResult}
             extraOutput={resultsOutput}
+            samplesOutput={samplesOutput}
             outputTab={outputTab}
             onOutputTabChange={setOutputTab}
             showResultsTab={Boolean(savedResults)}
