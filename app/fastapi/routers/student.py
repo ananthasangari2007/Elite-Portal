@@ -112,6 +112,7 @@ class RunCodePayload(BaseModel):
     stdin: Optional[str] = ""
     custom_input: Optional[str] = ""
     mode: Optional[str] = "custom"
+    question_id: Optional[int] = None
 
 
 class SubmitCodePayload(BaseModel):
@@ -810,8 +811,20 @@ def run_code_test(attempt_id: int, payload: RunCodePayload, user: User = Depends
     if not code.strip():
         raise ApiError("Code cannot be empty.", 400, "empty_code")
 
-    from app.services.code_runner import run_code
+    mode = payload.mode or "custom"
+    if mode not in ("custom", "samples"):
+        raise ApiError("Mode must be custom or samples.", 400, "invalid_mode")
+
+    from app.services.code_runner import run_code, run_sample_cases
+    if mode == "samples":
+        if payload.question_id is None:
+            raise ApiError("question_id is required for sample runs.", 400, "question_required")
+        question = db.session.get(AssessmentQuestion, payload.question_id)
+        if question is None or question.assessment_id != attempt.assessment_id:
+            raise ApiError("Question not found.", 404, "not_found")
+        return ok(run_sample_cases(language, code, question, fall_back_to_fields=True))
     result = run_code(language, code, stdin=stdin, timeout_seconds=5.0)
+    result["mode"] = "custom"
     return ok(result)
 
 

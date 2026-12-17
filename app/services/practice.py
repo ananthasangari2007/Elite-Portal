@@ -12,7 +12,7 @@ from app.models.practice import (
     PracticeSubmission,
     PracticeTestCase,
 )
-from app.services.code_runner import evaluate_test_cases, normalize_language, run_code
+from app.services.code_runner import evaluate_test_cases, normalize_language, run_code, run_sample_cases
 from app.services.portal import enrolled_domains, iso, now_utc
 
 ALLOWED_PRACTICE_LANGUAGES = tuple(DEFAULT_PRACTICE_LANGUAGES)
@@ -355,17 +355,7 @@ def run_practice_code(
         allowed_languages=question.allowed_languages,
     )
     if mode == "samples":
-        # Run only visible sample cases, capped at three, so hidden cases stay hidden until Submit.
-        samples = sorted(
-            (tc for tc in question.test_cases if tc.is_sample),
-            key=lambda t: (t.display_order, t.id),
-        )[:3]
-        cases = [
-            {"input_data": tc.input_data or "", "expected_output": tc.expected_output, "is_hidden": False}
-            for tc in samples
-        ]
-        result = evaluate_test_cases(lang, code_text, cases, stop_on_compile_error=True)
-        result["mode"] = "samples"
+        result = run_sample_cases(lang, code_text, question)
     else:
         result = run_code(lang, code_text, stdin=stdin_text, timeout_seconds=5.0)
         result["mode"] = "custom"

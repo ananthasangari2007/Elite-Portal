@@ -549,3 +549,23 @@ def evaluate_test_cases(
         "score_percent": int((passed / total) * 100) if total > 0 else 100,
         "results": results,
     }
+
+
+def run_sample_cases(language: str, code: str, question, fall_back_to_fields: bool = False) -> dict:
+    """Run a question's visible sample cases (first three) so hidden cases stay hidden until Submit.
+
+    ``fall_back_to_fields`` uses the question's sample_input/sample_output when it has no sample cases.
+    """
+    samples = sorted(
+        (tc for tc in question.test_cases if tc.is_sample),
+        key=lambda t: (t.display_order, t.id),
+    )[:3]
+    cases = [
+        {"input_data": tc.input_data or "", "expected_output": tc.expected_output, "is_hidden": False}
+        for tc in samples
+    ]
+    if fall_back_to_fields and not cases and question.sample_output:
+        cases = [{"input_data": question.sample_input or "", "expected_output": question.sample_output, "is_hidden": False}]
+    result = evaluate_test_cases(language, code, cases, stop_on_compile_error=True)
+    result["mode"] = "samples"
+    return result
