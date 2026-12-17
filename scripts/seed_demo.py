@@ -27,6 +27,7 @@ from app.models import (  # noqa: E402
     LearningMaterial,
     PointLedger,
     StudentDomainEnrollment,
+    StudentEmailAuthorization,
     User,
 )
 from app.models import TestCase  # noqa: E402
@@ -119,6 +120,8 @@ def main():
                 year=1,
                 section="A",
             )
+            if not StudentEmailAuthorization.query.filter_by(email=email.lower()).first():
+                db.session.add(StudentEmailAuthorization(email=email.lower(), is_active=True, created_by=admin.id))
             students.append(student)
             for domain in (dsa, fullstack):
                 if not StudentDomainEnrollment.query.filter_by(

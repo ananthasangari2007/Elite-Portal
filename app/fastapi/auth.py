@@ -179,6 +179,12 @@ def get_current_user_optional(request: Request) -> Optional[User]:
         user = db.session.get(User, user_id)
     if not user or not user.is_active_account:
         return None
+    if user.role == "student":
+        from app.services.student_authorization import check_student_email_authorization
+
+        allowed, _, _ = check_student_email_authorization(user.email)
+        if not allowed:
+            return None
     return user
 
 
