@@ -27,6 +27,7 @@ const PracticeDomain = lazy(() => import("./pages/student/PracticeDomain"));
 const PracticeSolve = lazy(() => import("./pages/student/PracticeSolve"));
 const FreeCompiler = lazy(() => import("./pages/student/FreeCompiler"));
 const MyResults = lazy(() => import("./pages/student/MyResults"));
+const Bookings = lazy(() => import("./pages/student/Bookings"));
 const ResultDetail = lazy(() => import("./pages/student/ResultDetail"));
 const StudentPoints = lazy(() => import("./pages/student/Points"));
 const Leaderboard = lazy(() => import("./pages/student/Leaderboard"));
@@ -40,6 +41,7 @@ const CoordinatorSubmissions = lazy(() => import("./pages/coordinator/Submission
 const SubmissionDetail = lazy(() => import("./pages/coordinator/SubmissionDetail"));
 const CoordinatorStudents = lazy(() => import("./pages/coordinator/Students"));
 const CoordinatorAnalytics = lazy(() => import("./pages/coordinator/Analytics"));
+const CoordinatorSlots = lazy(() => import("./pages/coordinator/Slots"));
 
 const FacultyDashboard = lazy(() => import("./pages/faculty/Dashboard"));
 const GradingQueue = lazy(() => import("./pages/faculty/GradingQueue"));
@@ -194,6 +196,14 @@ export default function App() {
             }
           />
           <Route
+            path="/student/bookings"
+            element={
+              <ProtectedRoute roles={["student"]}>
+                <Bookings />
+              </ProtectedRoute>
+            }
+          />
+          <Route
             path="/student/results/:attemptId"
             element={
               <ProtectedRoute roles={["student"]}>
@@ -271,6 +281,14 @@ export default function App() {
             element={
               <ProtectedRoute roles={["coordinator", "faculty", "admin"]}>
                 <CoordinatorStudents />
+              </ProtectedRoute>
+            }
+          />
+          <Route
+            path="/coordinator/slots"
+            element={
+              <ProtectedRoute roles={["coordinator", "faculty", "admin"]}>
+                <CoordinatorSlots />
               </ProtectedRoute>
             }
           />

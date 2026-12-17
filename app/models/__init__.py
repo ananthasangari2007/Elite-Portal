@@ -51,9 +51,10 @@ from app.models.practice import (
     PracticeSubmission,
 )
 from app.models.preference import UserPreference
+from app.models.slot import ExamSlot, SlotBooking
 
 __all__ = [
-    "UserPreference",
+    "UserPreference", "ExamSlot", "SlotBooking",
     "User", "PasswordResetToken",
     "Task", "PointTransaction", "PointRule", "Submission",
     "SupportMessage", "EliteSprintBid", "EliteSprintSession",

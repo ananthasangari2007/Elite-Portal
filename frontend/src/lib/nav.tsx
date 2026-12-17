@@ -3,6 +3,7 @@ import {
   BarChart3,
   Bell,
   BookOpen,
+  CalendarClock,
   ClipboardCheck,
   ClipboardList,
   Code2,
@@ -36,6 +37,7 @@ export const NAV: Record<Role, NavSection[]> = {
         { label: "Dashboard", to: "/student", icon: LayoutDashboard, end: true },
         { label: "Learning Path", to: "/student/learning", icon: BookOpen },
         { label: "Assessments", to: "/student/assessments", icon: ClipboardCheck },
+        { label: "My Bookings", to: "/student/bookings", icon: CalendarClock },
         { label: "Elite Tasks", to: "/student/tasks", icon: Target },
         { label: "Practice", to: "/student/practice", icon: Code2 },
       ],
@@ -67,6 +69,7 @@ export const NAV: Record<Role, NavSection[]> = {
         { label: "Learning Days", to: "/coordinator/content", icon: Library },
         { label: "Assessments", to: "/coordinator/assessments", icon: ClipboardCheck },
         { label: "Submissions", to: "/coordinator/submissions", icon: ClipboardList },
+        { label: "Exam Slots", to: "/coordinator/slots", icon: CalendarClock },
       ],
     },
     {
