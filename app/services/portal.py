@@ -251,6 +251,78 @@ def apply_betting_points(attempt: AssessmentAttempt, created_by: int | None = No
     return rule
 
 
+def award_assessment_points_once(
+    attempt: AssessmentAttempt,
+    *,
+    points: int,
+    attendance_points: int = 0,
+    description: str,
+    created_by: int | None = None,
+) -> bool:
+    """Award non-betting assessment points at most once per attempt and without duplicating across retakes."""
+    if attempt.terminated_reason:
+        attempt.attendance_points = 0
+        attempt.total_points_awarded = 0
+        return False
+
+    existing_same = find_ledger_entry(
+        student_id=attempt.student_id,
+        transaction_type="assessment",
+        reference_type="AssessmentAttempt",
+        reference_id=attempt.id,
+    )
+    if existing_same is not None:
+        attempt.attendance_points = int(attendance_points or 0)
+        attempt.total_points_awarded = int(existing_same.points)
+        return False
+
+    sibling_ids = [
+        row[0]
+        for row in db.session.query(AssessmentAttempt.id)
+        .filter(
+            AssessmentAttempt.student_id == attempt.student_id,
+            AssessmentAttempt.assessment_id == attempt.assessment_id,
+            AssessmentAttempt.id != attempt.id,
+        )
+        .all()
+    ]
+    if sibling_ids:
+        prior_award = (
+            PointLedger.query.filter(
+                PointLedger.student_id == attempt.student_id,
+                PointLedger.transaction_type == "assessment",
+                PointLedger.reference_type == "AssessmentAttempt",
+                PointLedger.reference_id.in_(sibling_ids),
+                PointLedger.is_reversed.is_(False),
+            )
+            .first()
+        )
+        if prior_award is not None:
+            attempt.attendance_points = 0
+            attempt.total_points_awarded = 0
+            return False
+
+    total_pts = max(int(points or 0), 0)
+    if total_pts <= 0:
+        attempt.attendance_points = int(attendance_points or 0)
+        attempt.total_points_awarded = 0
+        return False
+
+    attempt.attendance_points = int(attendance_points or 0)
+    attempt.total_points_awarded = total_pts
+    award_points(
+        student_id=attempt.student_id,
+        points=total_pts,
+        transaction_type="assessment",
+        domain_id=attempt.assessment.domain_id,
+        reference_type="AssessmentAttempt",
+        reference_id=attempt.id,
+        description=description,
+        created_by=created_by or attempt.student_id,
+    )
+    return True
+
+
 # ── Domain access ─────────────────────────────────────────────────────────
 def assigned_domains(user: User, assignment_type: str | None = None):
     query = Domain.query.join(DomainAssignment, DomainAssignment.domain_id == Domain.id).filter(
@@ -1172,10 +1244,12 @@ def student_results(
     )
 
     latest_by_assessment: dict[int, AssessmentAttempt] = {}
+    attempts_by_assessment: dict[int, list[AssessmentAttempt]] = {}
     attempt_counts: dict[int, int] = {}
     for attempt in attempts:
         aid = attempt.assessment_id
         attempt_counts[aid] = attempt_counts.get(aid, 0) + 1
+        attempts_by_assessment.setdefault(aid, []).append(attempt)
         if aid not in latest_by_assessment:
             latest_by_assessment[aid] = attempt
 
@@ -1194,7 +1268,9 @@ def student_results(
             domain_map[domain.id] = {"id": domain.id, "code": domain.code, "name": domain.name}
 
         policy = (assessment.show_results_after or "submission").lower()
-        if policy == "never":
+        if attempt.terminated_reason:
+            visibility = "released"
+        elif policy == "never":
             visibility = "hidden"
         elif policy == "grading" and attempt.status != "graded":
             visibility = "pending_grading"
@@ -1213,6 +1289,38 @@ def student_results(
             if released and score is not None and total_marks > 0
             else None
         )
+
+        # Build historical attempts list (oldest to newest) excluding the latest card attempt
+        ordered_all = list(reversed(attempts_by_assessment.get(attempt.assessment_id, [])))
+        previous_attempts = []
+        for idx, hist in enumerate(ordered_all, start=1):
+            if hist.id == attempt.id:
+                continue
+            hist_total = hist.total_marks if hist.total_marks is not None else (assessment.total_marks or 0)
+            hist_released = bool(hist.terminated_reason) or (
+                policy != "never" and (policy != "grading" or hist.status == "graded")
+            )
+            hist_score = hist.score if hist_released else None
+            hist_pct = (
+                round((hist_score / hist_total) * 100)
+                if hist_released and hist_score is not None and hist_total > 0
+                else None
+            )
+            previous_attempts.append(
+                {
+                    "attempt_id": hist.id,
+                    "attempt_number": idx,
+                    "status": hist.status,
+                    "can_view_detail": hist_released,
+                    "score": hist_score,
+                    "total_marks": hist_total,
+                    "percent": hist_pct,
+                    "total_points_awarded": int(hist.total_points_awarded or 0),
+                    "terminated_reason": hist.terminated_reason,
+                    "submitted_at": iso(hist.submitted_at),
+                    "graded_at": iso(hist.graded_at),
+                }
+            )
 
         all_items.append(
             {
@@ -1237,6 +1345,8 @@ def student_results(
                 "attendance_points": int(attempt.attendance_points or 0),
                 "total_points_awarded": int(attempt.total_points_awarded or 0),
                 "points_rule_applied": attempt.points_rule_applied,
+                "terminated_reason": attempt.terminated_reason,
+                "previous_attempts": previous_attempts,
                 "show_results_after": policy,
                 "show_correct_answers": bool(assessment.show_correct_answers),
                 "started_at": iso(attempt.started_at),

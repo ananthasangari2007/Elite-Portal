@@ -44,6 +44,42 @@ def test_tab_hidden_terminates(client):
     assert _reload(attempt_id).status == "graded"
 
 
+def test_application_switch_and_window_blur_terminate_and_surface_in_admin(client):
+    attempt_id = _setup(client, email="alt@test.com")
+    data = _event(client, attempt_id, "application_switch")
+    assert data["action"] == "terminated"
+    assert data["reason"] == "application_switch: switched away from the assessment window"
+    attempt = _reload(attempt_id)
+    assert attempt.status == "graded"
+    assert attempt.score == 0
+    assert attempt.terminated_reason == data["reason"]
+    student_id = attempt.student_id
+
+    # Student result shows exact reason
+    stu_res = client.get(f"/api/v1/attempts/{attempt_id}/result")
+    assert stu_res.status_code == 200
+    assert stu_res.json()["data"]["terminated_reason"] == data["reason"]
+
+    # Admin attempt detail and terminated report show exact reason
+    make_user("admin2@test.com", "admin")
+    client.cookies.clear()
+    assert login(client, "admin2@test.com", "admin").status_code == 200
+    admin_detail = client.get(f"/api/v1/admin/students/{student_id}/attempts/{attempt_id}")
+    assert admin_detail.status_code == 200
+    ad = admin_detail.json()["data"]["attempt"]
+    assert ad["terminated_reason"] == data["reason"]
+    assert ad["proctoring_status"] == "terminated"
+    assert ad["violations"][0]["event"] == "application_switch"
+    assert ad["violations"][0]["severity"] == "fatal"
+
+    # Separate attempt with window_blur also terminates cleanly
+    client.cookies.clear()
+    attempt2_id = _setup(client, email="blur@test.com")
+    blur_data = _event(client, attempt2_id, "window_blur")
+    assert blur_data["action"] == "terminated"
+    assert blur_data["reason"] == "window_blur: lost assessment window focus"
+
+
 def test_warning_events_share_one_counter(client):
     attempt_id = _setup(client)
     first = _event(client, attempt_id, "screen_share_stopped")

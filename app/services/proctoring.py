@@ -6,10 +6,12 @@ from app.fastapi.utils import paginate
 from app.models import AssessmentAttempt
 from app.services.portal import iso, now_utc
 
-# Leaving fullscreen or the tab ends the test at once.
+# Leaving fullscreen, the tab, or the assessment window ends the test at once.
 FATAL_EVENTS = {
     "fullscreen_exit": "left fullscreen",
     "tab_hidden": "switched away from the test tab",
+    "application_switch": "switched away from the assessment window",
+    "window_blur": "lost assessment window focus",
 }
 # Losing the screen share or camera is forgiven up to MAX_WARNINGS times in total.
 WARNING_EVENTS = {
@@ -69,6 +71,69 @@ def record_integrity_event(attempt: AssessmentAttempt, event: str) -> dict:
     return result
 
 
+def format_proctoring_events(attempt: AssessmentAttempt) -> list[dict]:
+    """Return all recorded proctoring/integrity events in chronological order."""
+    events = []
+    for raw in attempt.integrity_flags or []:
+        if not isinstance(raw, dict):
+            continue
+        event_key = str(raw.get("event") or "unknown").strip()
+        if event_key in FATAL_EVENTS:
+            label = FATAL_EVENTS[event_key].capitalize()
+            severity = "fatal"
+        elif event_key in WARNING_EVENTS:
+            label = WARNING_EVENTS[event_key].capitalize()
+            severity = "warning"
+        else:
+            label = event_key.replace("_", " ").capitalize()
+            severity = "info"
+        events.append(
+            {
+                "event": event_key,
+                "label": label,
+                "at": raw.get("at"),
+                "severity": severity,
+            }
+        )
+    events.sort(key=lambda item: item.get("at") or "")
+    return events
+
+
+def proctoring_summary(attempt: AssessmentAttempt) -> dict:
+    """Summarize proctoring status, submission mode, and violation timestamps."""
+    violations = format_proctoring_events(attempt)
+    is_terminated = bool(attempt.terminated_reason)
+    has_warnings_or_fatal = any(v["severity"] in ("fatal", "warning") for v in violations)
+
+    if is_terminated:
+        proctoring_status = "terminated"
+        submission_mode = "automatically_terminated"
+    elif attempt.status == "in_progress":
+        proctoring_status = "flagged" if has_warnings_or_fatal else "clean"
+        submission_mode = "in_progress"
+    elif not attempt.attended or attempt.status == "absent":
+        proctoring_status = "clean"
+        submission_mode = "absent"
+    else:
+        proctoring_status = "flagged" if has_warnings_or_fatal else "clean"
+        submission_mode = "manually_submitted"
+
+    violation_ts = None
+    fatal_or_warn = [v for v in violations if v["severity"] in ("fatal", "warning") and v.get("at")]
+    if fatal_or_warn:
+        violation_ts = fatal_or_warn[-1]["at"]
+    elif is_terminated:
+        violation_ts = iso(attempt.submitted_at or attempt.graded_at)
+
+    return {
+        "is_terminated": is_terminated,
+        "proctoring_status": proctoring_status,
+        "submission_mode": submission_mode,
+        "violation_timestamp": violation_ts,
+        "violations": violations,
+    }
+
+
 def list_terminated_attempts(page: int, per_page: int) -> dict:
     """Attempts proctoring ended, newest first, for the admin report."""
     query = AssessmentAttempt.query.filter(AssessmentAttempt.terminated_reason.isnot(None)).order_by(
@@ -81,7 +146,12 @@ def list_terminated_attempts(page: int, per_page: int) -> dict:
         items.append(
             {
                 "attempt_id": a.id,
-                "student": {"id": a.student.id, "name": a.student.name, "email": a.student.email},
+                "student": {
+                    "id": a.student.id,
+                    "name": a.student.name,
+                    "email": a.student.email,
+                    "register_number": a.student.register_number,
+                },
                 "assessment": {"id": a.assessment.id, "title": a.assessment.title},
                 "reason": a.terminated_reason,
                 "ended_at": iso(a.graded_at),

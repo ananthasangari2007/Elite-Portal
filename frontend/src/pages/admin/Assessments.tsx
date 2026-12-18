@@ -1,5 +1,6 @@
 import { Fragment, useState } from "react";
-import { ClipboardCheck, RotateCcw, ShieldAlert } from "lucide-react";
+import { Link } from "react-router-dom";
+import { ClipboardCheck, ExternalLink, RotateCcw, ShieldAlert } from "lucide-react";
 import { api } from "../../lib/api";
 import { useApi } from "../../lib/hooks";
 import { formatDateTime, fromIstInput, humanize } from "../../lib/format";
@@ -161,13 +162,21 @@ function TerminatedAttempts() {
                       <td className="whitespace-nowrap text-xs text-slate-500">{t.ended_at ? formatDateTime(t.ended_at) : "—"}</td>
                       <td className="text-slate-700">{t.warnings_used}</td>
                       <td className="text-right">
-                        <button
-                          className="btn-secondary !px-3 !py-1.5"
-                          aria-expanded={open === t.attempt_id}
-                          onClick={() => setOpen(open === t.attempt_id ? null : t.attempt_id)}
-                        >
-                          {open === t.attempt_id ? "Hide log" : "Event log"}
-                        </button>
+                        <div className="flex justify-end gap-2">
+                          <Link
+                            to={`/admin/students/${t.student.id}/attempts/${t.attempt_id}`}
+                            className="btn-secondary !px-3 !py-1.5"
+                          >
+                            <ExternalLink className="h-3.5 w-3.5" /> View Result
+                          </Link>
+                          <button
+                            className="btn-secondary !px-3 !py-1.5"
+                            aria-expanded={open === t.attempt_id}
+                            onClick={() => setOpen(open === t.attempt_id ? null : t.attempt_id)}
+                          >
+                            {open === t.attempt_id ? "Hide log" : "Event log"}
+                          </button>
+                        </div>
                       </td>
                     </tr>
                     {open === t.attempt_id && (
