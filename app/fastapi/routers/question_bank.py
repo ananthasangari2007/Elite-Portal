@@ -46,6 +46,7 @@ from app.services.secure_evaluator import (
     evaluate_hidden_cases,
     execute_single,
     get_evaluator_status,
+    normalize_output,
     validate_fullstack_submission,
 )
 
@@ -626,7 +627,7 @@ def run_allocated_coding(
         res = execute_single(lang, code, stdin=payload.custom_input or "")
         return ok({
             "mode": "custom",
-            "evaluator": get_evaluator_status(),
+            "evaluator": get_evaluator_status(live_check=False),
             **res,
         })
 
@@ -637,7 +638,7 @@ def run_allocated_coding(
     if run["status"] == "runner_unavailable":
         return ok({
             "mode": "samples",
-            "evaluator": get_evaluator_status(),
+            "evaluator": get_evaluator_status(live_check=False),
             "passed": 0,
             "total": 1,
             "all_passed": False,
@@ -645,11 +646,12 @@ def run_allocated_coding(
             "message": run["stderr"],
             "results": [],
         })
-    actual = (run.get("stdout") or "").strip()
-    passed = run["status"] == "success" and actual == sample_out
+    actual = normalize_output(run.get("stdout"))
+    expected_sample = normalize_output(sample_out)
+    passed = run["status"] == "success" and actual == expected_sample
     return ok({
         "mode": "samples",
-        "evaluator": get_evaluator_status(),
+        "evaluator": get_evaluator_status(live_check=False),
         "passed": 1 if passed else 0,
         "total": 1,
         "all_passed": passed,
@@ -659,7 +661,7 @@ def run_allocated_coding(
                 "passed": passed,
                 "status": run["status"],
                 "input": sample_in,
-                "expected": sample_out,
+                "expected": expected_sample,
                 "actual": actual,
                 "error": run.get("stderr") if not passed else None,
                 "execution_time_ms": run.get("execution_time_ms", 0),

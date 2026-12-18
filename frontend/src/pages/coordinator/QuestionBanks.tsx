@@ -51,7 +51,7 @@ const EMPTY_HIDDEN_CASES = () =>
 export default function QuestionBanks() {
   const { push } = useToast();
   const { data: domains } = useApi<any[]>("/coordinator/domains");
-  const { data: evalStatus } = useApi<any>("/coordinator/evaluator/status");
+  const { data: evalStatus, reload: reloadEvalStatus } = useApi<any>("/coordinator/evaluator/status");
 
   const [domainId, setDomainId] = useState<string>("");
   const [category, setCategory] = useState<"coding" | "fullstack">("coding");
@@ -454,14 +454,41 @@ export default function QuestionBanks() {
         }
       />
 
-      {/* Evaluator Security Notice */}
-      {evalStatus && !evalStatus.isolated && (
-        <div className="mb-4 flex items-start gap-3 rounded-2xl border border-amber-200 bg-amber-50 p-4 text-xs text-amber-900">
-          <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
-          <div>
-            <p className="font-semibold">Code Execution Sandbox Status: {humanize(evalStatus.mode)}</p>
-            <p className="mt-0.5 text-amber-800">{evalStatus.message}</p>
+      {/* Evaluator Security & Live Health Status */}
+      {evalStatus && (
+        <div
+          className={`mb-4 flex flex-wrap items-start justify-between gap-3 rounded-2xl border p-4 text-xs ${
+            evalStatus.status === "connected"
+              ? "border-emerald-200 bg-emerald-50 text-emerald-900"
+              : evalStatus.status === "unavailable" || evalStatus.status === "configuration_error"
+              ? "border-rose-200 bg-rose-50 text-rose-900"
+              : "border-amber-200 bg-amber-50 text-amber-900"
+          }`}
+        >
+          <div className="flex items-start gap-3 min-w-0 flex-1">
+            {evalStatus.status === "connected" ? (
+              <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-600" />
+            ) : evalStatus.status === "unavailable" || evalStatus.status === "configuration_error" ? (
+              <XCircle className="mt-0.5 h-4 w-4 shrink-0 text-rose-600" />
+            ) : (
+              <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
+            )}
+            <div className="min-w-0">
+              <p className="font-semibold">
+                Code Execution Sandbox Status: {evalStatus.status_label || humanize(evalStatus.status || evalStatus.mode)}
+                {evalStatus.mode ? ` (${evalStatus.mode.toUpperCase()})` : ""}
+                {evalStatus.provider_version ? ` · v${evalStatus.provider_version}` : ""}
+              </p>
+              <p className="mt-0.5 opacity-90">{evalStatus.message}</p>
+            </div>
           </div>
+          <button
+            type="button"
+            onClick={() => reloadEvalStatus()}
+            className="btn-secondary !px-2.5 !py-1 text-[11px] shrink-0"
+          >
+            Refresh Check
+          </button>
         </div>
       )}
 

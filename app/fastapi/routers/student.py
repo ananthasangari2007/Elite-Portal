@@ -231,7 +231,7 @@ def _attempt_payload(attempt: AssessmentAttempt, resumed: bool = False):
                 }
                 for s in dyn_subs
             ],
-            "evaluator": get_evaluator_status(),
+            "evaluator": get_evaluator_status(live_check=False),
             "deadline": iso(deadline),
             "server_time": iso(now_utc()),
             "resumed": resumed,
