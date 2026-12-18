@@ -2,10 +2,12 @@
 from __future__ import annotations
 
 import logging
+import mimetypes
+import re
 from pathlib import Path
 from typing import Optional
 
-from fastapi import APIRouter, Depends, File, Form, Request, Response, UploadFile
+from fastapi import APIRouter, Depends, File, Form, Query, Request, Response, UploadFile
 from fastapi.responses import FileResponse, RedirectResponse
 from pydantic import BaseModel
 from sqlalchemy import text
@@ -13,6 +15,7 @@ from sqlalchemy import text
 from app import db
 from app.fastapi.auth import ApiError, get_current_user, get_current_user_optional, require_roles
 from app.fastapi.utils import iso, ok
+from app.models.domain import LearningDay, LearningMaterial, StudentDomainEnrollment
 from app.models.platform import Notification, RequestMessage, StudentRequest, TaskEvidence
 from app.models.user import User
 from app.services.portal import notify, now_utc
@@ -23,6 +26,7 @@ from app.services.storage import (
     file_url,
     r2_configured,
     read_local,
+    secure_filename,
     StorageError,
     save_file,
     validate_upload,
@@ -48,19 +52,49 @@ class RequestStatusPayload(BaseModel):
     status: Optional[str] = None
 
 
+_UUID_PREFIX_RE = re.compile(r"^[0-9a-f]{32}_(.+)$")
+
+
 def _can_read_key(user: Optional[User], key: str) -> bool:
-    if key.startswith("materials/") or key.startswith("avatars/"):
+    if key.startswith("avatars/"):
         return True
     if not user:
         return False
     if user.role in ("admin", "faculty", "coordinator"):
         return True
+    if key.startswith("materials/"):
+        mat = LearningMaterial.query.filter_by(file_key=key).first()
+        if mat is None or mat.status != "published" or mat.learning_day is None:
+            return False
+        if mat.learning_day.status not in ("published", "locked"):
+            return False
+        enrollment = StudentDomainEnrollment.query.filter_by(
+            student_id=user.id,
+            domain_id=mat.learning_day.domain_id,
+            is_active=True,
+        ).first()
+        return enrollment is not None
     if key.startswith("evidence/"):
         row = TaskEvidence.query.filter_by(file_key=key).first()
         if row is None:
             return False
         return row.student_id == user.id
     return user.role == "student" and key.startswith(f"evidence/{user.id}/")
+
+
+def _resolved_download_name(key: str, fallback_name: str, requested_name: Optional[str] = None) -> str:
+    if requested_name:
+        cleaned = secure_filename(requested_name)
+        if cleaned:
+            return cleaned
+    if key.startswith("materials/"):
+        mat = LearningMaterial.query.filter_by(file_key=key).first()
+        if mat and mat.file_name:
+            cleaned = secure_filename(mat.file_name)
+            if cleaned:
+                return cleaned
+    match = _UUID_PREFIX_RE.match(fallback_name)
+    return match.group(1) if match else fallback_name
 
 
 def _request_access(user: User, row: StudentRequest) -> bool:
@@ -194,15 +228,22 @@ def upload(
 
 
 @router.get("/files/{key:path}")
-def download(key: str, request: Request):
+def download(
+    key: str,
+    request: Request,
+    download: bool = Query(False),
+    filename: Optional[str] = Query(None),
+):
     user = get_current_user_optional(request)
     if not _can_read_key(user, key):
         if not user:
             raise ApiError("Authentication required.", 401, "unauthenticated")
         raise ApiError("You do not have access to this file.", 403, "forbidden")
 
+    resolved_name = _resolved_download_name(key, Path(key).name, filename)
+
     if r2_configured():
-        url = file_url(key)
+        url = file_url(key, download=download, download_name=resolved_name)
         if not url:
             raise ApiError("File could not be retrieved.", 502, "storage_error")
         return RedirectResponse(url)
@@ -211,7 +252,13 @@ def download(key: str, request: Request):
         path = read_local(key)
     except (ValueError, FileNotFoundError):
         raise ApiError("File not found.", 404, "not_found")
-    return FileResponse(path, filename=path.name)
+    media_type = mimetypes.guess_type(resolved_name)[0] or mimetypes.guess_type(path.name)[0] or "application/octet-stream"
+    return FileResponse(
+        path,
+        media_type=media_type,
+        filename=resolved_name,
+        content_disposition_type="attachment" if download else "inline",
+    )
 
 
 @router.get("/requests/{request_id}")

@@ -6,10 +6,11 @@ import io
 import logging
 from datetime import datetime, timedelta
 from typing import Any, List, Optional
+from urllib.parse import parse_qs, urlparse
 
 from fastapi import APIRouter, Depends, Query, Request, Response
 from fastapi.responses import PlainTextResponse
-from pydantic import BaseModel
+from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import func
 from sqlalchemy.orm import selectinload
 
@@ -50,6 +51,7 @@ from app.models.user import User
 from app.services.portal import (
     apply_betting_points,
     audit,
+    award_assessment_points_once,
     award_points,
     can_manage_domain,
     coordinator_dashboard,
@@ -87,6 +89,90 @@ class ReorderDaysPayload(BaseModel):
     ordered_ids: List[int]
 
 
+VALID_MATERIAL_TYPES = {"video", "article", "pdf", "slide", "code", "link", "problem", "document"}
+YOUTUBE_HOSTS = {
+    "youtube.com",
+    "www.youtube.com",
+    "m.youtube.com",
+    "youtu.be",
+    "www.youtu.be",
+    "youtube-nocookie.com",
+    "www.youtube-nocookie.com",
+}
+VIDEO_DIRECT_EXTENSIONS = (".mp4", ".webm", ".mov", ".m4v", ".ogg", ".m3u8")
+
+
+def _normalize_tags(value: Optional[List[str]]) -> list[str]:
+    if value is None:
+        return []
+    seen: set[str] = set()
+    cleaned: list[str] = []
+    for item in value:
+        trimmed = item.strip()
+        if not trimmed:
+            continue
+        if len(trimmed) > 100:
+            raise ValueError("Each tag must be 100 characters or fewer.")
+        key = trimmed.lower()
+        if key in seen:
+            continue
+        seen.add(key)
+        cleaned.append(trimmed)
+    if len(cleaned) > 30:
+        raise ValueError("At most 30 tags are allowed.")
+    return cleaned
+
+
+def _is_valid_youtube_url(parsed) -> bool:
+    host = (parsed.netloc or "").lower().split(":")[0]
+    path = parsed.path or ""
+    if host in {"youtu.be", "www.youtu.be"}:
+        vid = path.strip("/").split("/")[0].strip()
+        return bool(vid and not any(ch.isspace() for ch in vid))
+    if host in YOUTUBE_HOSTS:
+        if path == "/watch":
+            vid = parse_qs(parsed.query).get("v", [""])[0].strip()
+            return bool(vid)
+        for prefix in ("/embed/", "/shorts/", "/live/"):
+            if path.startswith(prefix):
+                vid = path[len(prefix) :].split("/")[0].strip()
+                return bool(vid)
+        return False
+    return False
+
+
+def _validate_material_url(url: Optional[str], material_type: str, has_file: bool) -> Optional[str]:
+    clean = (url or "").strip() or None
+    if clean is None:
+        return None
+    if has_file and clean.startswith("/api/v1/files/"):
+        return clean
+    parsed = urlparse(clean)
+    host = (parsed.netloc or "").lower().split(":")[0]
+    if parsed.scheme not in {"http", "https"} or not host or ("." not in host and host != "localhost") or any(
+        ch.isspace() for ch in clean
+    ):
+        raise ApiError(
+            "Please enter a valid URL starting with http:// or https://.",
+            400,
+            "invalid_url",
+            details=[{"field": "url", "message": "Please enter a valid URL starting with http:// or https://."}],
+        )
+    if material_type == "video" and not has_file:
+        if host in YOUTUBE_HOSTS:
+            if not _is_valid_youtube_url(parsed):
+                msg = "Please enter a valid YouTube URL (youtube.com/watch?v=..., youtu.be/..., or youtube.com/embed/...)."
+                raise ApiError(msg, 400, "invalid_url", details=[{"field": "url", "message": msg}])
+        else:
+            path_lower = (parsed.path or "").lower()
+            is_vimeo = host in {"vimeo.com", "www.vimeo.com", "player.vimeo.com"} and bool(path_lower.strip("/"))
+            is_direct_video = path_lower.endswith(VIDEO_DIRECT_EXTENSIONS)
+            if not (is_vimeo or is_direct_video):
+                msg = "Video URL must be a valid YouTube URL, Vimeo URL, or direct video file link (.mp4, .webm, .mov, .m4v, .ogg)."
+                raise ApiError(msg, 400, "invalid_url", details=[{"field": "url", "message": msg}])
+    return clean
+
+
 class AddMaterialPayload(BaseModel):
     title: Optional[str] = ""
     material_type: Optional[str] = ""
@@ -98,7 +184,73 @@ class AddMaterialPayload(BaseModel):
     duration_minutes: Optional[int] = None
     display_order: Optional[int] = None
     status: Optional[str] = "published"
-    tags: Optional[List[str]] = []
+    tags: Optional[List[str]] = Field(default_factory=list)
+
+    @field_validator("tags")
+    @classmethod
+    def validate_tags(cls, value: Optional[List[str]]) -> list[str]:
+        return _normalize_tags(value)
+
+    @field_validator("duration_minutes")
+    @classmethod
+    def validate_duration(cls, value: Optional[int]) -> Optional[int]:
+        if value is not None and value < 0:
+            raise ValueError("Duration cannot be negative.")
+        return value
+
+    @field_validator("display_order")
+    @classmethod
+    def validate_order(cls, value: Optional[int]) -> Optional[int]:
+        if value is not None and value < 0:
+            raise ValueError("Display order cannot be negative.")
+        return value
+
+    @field_validator("file_size")
+    @classmethod
+    def validate_file_size(cls, value: Optional[int]) -> Optional[int]:
+        if value is not None and value < 0:
+            raise ValueError("File size cannot be negative.")
+        return value
+
+
+class UpdateMaterialPayload(BaseModel):
+    title: Optional[str] = None
+    material_type: Optional[str] = None
+    description: Optional[str] = None
+    url: Optional[str] = None
+    file_key: Optional[str] = None
+    file_size: Optional[int] = None
+    file_name: Optional[str] = None
+    duration_minutes: Optional[int] = None
+    display_order: Optional[int] = None
+    status: Optional[str] = None
+    tags: Optional[List[str]] = None
+
+    @field_validator("tags")
+    @classmethod
+    def validate_tags(cls, value: Optional[List[str]]) -> list[str]:
+        return _normalize_tags(value)
+
+    @field_validator("duration_minutes")
+    @classmethod
+    def validate_duration(cls, value: Optional[int]) -> Optional[int]:
+        if value is not None and value < 0:
+            raise ValueError("Duration cannot be negative.")
+        return value
+
+    @field_validator("display_order")
+    @classmethod
+    def validate_order(cls, value: Optional[int]) -> Optional[int]:
+        if value is not None and value < 0:
+            raise ValueError("Display order cannot be negative.")
+        return value
+
+    @field_validator("file_size")
+    @classmethod
+    def validate_file_size(cls, value: Optional[int]) -> Optional[int]:
+        if value is not None and value < 0:
+            raise ValueError("File size cannot be negative.")
+        return value
 
 
 class CreateAssessmentPayload(BaseModel):
@@ -373,49 +525,110 @@ def add_material(day_id: int, payload: AddMaterialPayload, user: User = Depends(
     title = (payload.title or "").strip()
     material_type = (payload.material_type or "").strip().lower()
     if len(title) < 2:
-        raise ApiError("Please provide a material title.", 400, "invalid_title")
-    if material_type not in {"video", "pdf", "code", "link", "problem"}:
-        raise ApiError("Choose a valid material type.", 400, "invalid_type")
+        raise ApiError(
+            "Please provide a material title (at least 2 characters).",
+            400,
+            "invalid_title",
+            details=[{"field": "title", "message": "Please provide a material title (at least 2 characters)."}],
+        )
+    if material_type not in VALID_MATERIAL_TYPES:
+        raise ApiError(
+            "Choose a valid material type.",
+            400,
+            "invalid_type",
+            details=[{"field": "material_type", "message": "Choose a valid material type."}],
+        )
+
+    clean_file_key = (payload.file_key or "").strip() or None
+    clean_file_name = (payload.file_name or "").strip() or None
+    clean_url = _validate_material_url(payload.url, material_type, bool(clean_file_key))
+    if material_type == "video" and not clean_url and not clean_file_key:
+        msg = "Provide a video URL or upload a video file."
+        raise ApiError(msg, 400, "missing_url", details=[{"field": "url", "message": msg}])
+    if material_type == "link" and not clean_url:
+        msg = "A URL is required for links."
+        raise ApiError(msg, 400, "missing_url", details=[{"field": "url", "message": msg}])
+    if material_type in {"pdf", "code", "slide", "document", "article"} and not clean_file_key and not clean_url:
+        msg = "Upload a file or provide a URL."
+        raise ApiError(msg, 400, "missing_file", details=[{"field": "file", "message": msg}])
 
     order = (day.materials.count() or 0) + 1
     material = LearningMaterial(
         learning_day_id=day.id,
         title=title,
         material_type=material_type,
-        description=payload.description,
-        url=payload.url,
-        file_key=payload.file_key,
+        description=(payload.description or "").strip() or None,
+        url=clean_url,
+        file_key=clean_file_key,
         file_size=payload.file_size,
-        file_name=payload.file_name,
+        file_name=clean_file_name,
         duration_minutes=payload.duration_minutes,
-        display_order=payload.display_order or order,
+        display_order=payload.display_order if payload.display_order is not None else order,
         status=payload.status if payload.status in {"draft", "published"} else "published",
         tags=payload.tags or [],
         created_by=user.id,
     )
-    if material_type in {"video", "link"} and not material.url:
-        raise ApiError("A URL is required for videos and links.", 400, "missing_url")
-    if material_type in {"pdf", "code"} and not material.file_key and not material.url:
-        raise ApiError("Upload a file or provide a URL.", 400, "missing_file")
     db.session.add(material)
     db.session.commit()
     return ok(material_public(material), 201)
 
 
 @router.patch("/materials/{material_id}")
-def update_material(material_id: int, data: dict = Depends(json_body), user: User = Depends(require_roles("coordinator", "admin"))):
+def update_material(material_id: int, payload: UpdateMaterialPayload, user: User = Depends(require_roles("coordinator", "admin"))):
     material = db.session.get(LearningMaterial, material_id)
     if material is None:
         raise ApiError("Material not found.", 404, "not_found")
     _domain_or_404(user, material.learning_day.domain_id)
 
-    for field in ("title", "description", "url", "file_key", "file_name", "status", "tags"):
-        if field in data:
-            setattr(material, field, data[field])
-    if "duration_minutes" in data:
-        material.duration_minutes = get_int(data.get("duration_minutes"), None, name="duration_minutes")
-    if "display_order" in data:
-        material.display_order = get_int(data.get("display_order"), material.display_order, name="display_order")
+    fields_set = payload.model_fields_set
+    if "title" in fields_set:
+        clean_title = (payload.title or "").strip()
+        if len(clean_title) < 2:
+            raise ApiError(
+                "Please provide a material title (at least 2 characters).",
+                400,
+                "invalid_title",
+                details=[{"field": "title", "message": "Please provide a material title (at least 2 characters)."}],
+            )
+        material.title = clean_title
+    if "material_type" in fields_set:
+        clean_type = (payload.material_type or "").strip().lower()
+        if clean_type not in VALID_MATERIAL_TYPES:
+            raise ApiError(
+                "Choose a valid material type.",
+                400,
+                "invalid_type",
+                details=[{"field": "material_type", "message": "Choose a valid material type."}],
+            )
+        material.material_type = clean_type
+    if "description" in fields_set:
+        material.description = (payload.description or "").strip() or None
+    if "file_key" in fields_set:
+        material.file_key = (payload.file_key or "").strip() or None
+    if "file_name" in fields_set:
+        material.file_name = (payload.file_name or "").strip() or None
+    if "file_size" in fields_set:
+        material.file_size = payload.file_size
+    if "url" in fields_set or "material_type" in fields_set or "file_key" in fields_set:
+        candidate_url = payload.url if "url" in fields_set else material.url
+        material.url = _validate_material_url(candidate_url, material.material_type, bool(material.file_key))
+    if material.material_type == "video" and not material.url and not material.file_key:
+        msg = "Provide a video URL or upload a video file."
+        raise ApiError(msg, 400, "missing_url", details=[{"field": "url", "message": msg}])
+    if material.material_type == "link" and not material.url:
+        msg = "A URL is required for links."
+        raise ApiError(msg, 400, "missing_url", details=[{"field": "url", "message": msg}])
+    if material.material_type in {"pdf", "code", "slide", "document", "article"} and not material.file_key and not material.url:
+        msg = "Upload a file or provide a URL."
+        raise ApiError(msg, 400, "missing_file", details=[{"field": "file", "message": msg}])
+    if "status" in fields_set and payload.status in {"draft", "published"}:
+        material.status = payload.status
+    if "tags" in fields_set:
+        material.tags = payload.tags or []
+    if "duration_minutes" in fields_set:
+        material.duration_minutes = payload.duration_minutes
+    if "display_order" in fields_set and payload.display_order is not None:
+        material.display_order = payload.display_order
     material.updated_at = now_utc()
     db.session.commit()
     return ok(material_public(material))
@@ -665,6 +878,12 @@ def grade_submission(attempt_id: int, payload: GradeSubmissionPayload, user: Use
         raise ApiError("You do not have access to this submission.", 403, "forbidden")
     if attempt.status == "in_progress":
         raise ApiError("This attempt has not been submitted yet.", 409, "not_submitted")
+    if attempt.terminated_reason:
+        raise ApiError(
+            "This attempt was terminated by proctoring and cannot be re-graded.",
+            409,
+            "attempt_terminated",
+        )
 
     previous_score = attempt.score
 
@@ -698,17 +917,17 @@ def grade_submission(attempt_id: int, payload: GradeSubmissionPayload, user: Use
     attempt.graded_by = user.id
     _record_grading(attempt, user.id, "graded" if previous_score is None else "updated", previous_score, attempt.feedback)
 
-    if attempt.assessment.assessment_type != "betting" and attempt.score and attempt.score > 0:
-        award_points(
-            student_id=attempt.student_id,
-            points=attempt.score,
-            transaction_type="assessment",
-            reference_type="AssessmentAttempt",
-            reference_id=attempt.id,
-            domain_id=attempt.assessment.domain_id,
-            description=f"Assessment score: {attempt.assessment.title}",
-            created_by=user.id,
-        )
+    if attempt.assessment.assessment_type != "betting":
+        attendance_pts = getattr(attempt.assessment, "attendance_points", 0) or 0
+        total_pts = (attempt.score or 0) + attendance_pts
+        if attempt.score and attempt.score > 0:
+            award_assessment_points_once(
+                attempt,
+                points=total_pts,
+                attendance_points=attendance_pts,
+                description=f"Assessment score: {attempt.assessment.title}",
+                created_by=user.id,
+            )
     notify(
         attempt.student_id,
         "Assessment graded",

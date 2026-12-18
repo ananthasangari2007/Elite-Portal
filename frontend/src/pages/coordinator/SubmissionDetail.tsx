@@ -1,6 +1,6 @@
 import { useState, useEffect } from "react";
 import { useParams, useNavigate } from "react-router-dom";
-import { ArrowLeft, CalendarClock, CheckCircle2, FileText, History } from "lucide-react";
+import { ArrowLeft, CalendarClock, CheckCircle2, FileText, History, ShieldAlert } from "lucide-react";
 import { api } from "../../lib/api";
 import { formatDateTime, humanize } from "../../lib/format";
 import { Badge, Card, Field, PageHeader, PageLoader, StatusBadge } from "../../components/ui";
@@ -124,6 +124,17 @@ export default function SubmissionDetail() {
 
       <div className="grid gap-6 lg:grid-cols-3">
         <div className="space-y-6 lg:col-span-2">
+          {attempt.terminated_reason && (
+            <div role="alert" className="flex items-start gap-3 rounded-2xl border border-rose-200 bg-rose-50 p-4 text-sm text-rose-900">
+              <ShieldAlert className="mt-0.5 h-5 w-5 shrink-0 text-rose-600" />
+              <div>
+                <p className="font-semibold">Malpractice / Proctoring Violation: {attempt.terminated_reason}</p>
+                <p className="mt-0.5 text-xs text-rose-700">
+                  Automatically terminated with 0 marks and 0 points. Reopening requires an administrator.
+                </p>
+              </div>
+            </div>
+          )}
           <Card title="Assessment Info">
             <div className="grid gap-3 sm:grid-cols-2">
               <div>

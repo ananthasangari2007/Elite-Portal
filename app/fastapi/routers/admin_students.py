@@ -9,17 +9,19 @@ from sqlalchemy import and_, case, func, or_
 
 from app.fastapi.auth import ApiError, require_roles
 from app.fastapi.database import db
-from app.fastapi.utils import iso, ok, paginate
+from app.fastapi.utils import attempt_public, iso, ok, paginate
 from app.models import (
     Assessment,
     AssessmentAttempt,
+    AssessmentAuthorization,
     Domain,
     PointLedger,
     StudentDomainEnrollment,
     StudentEmailAuthorization,
     User,
 )
-from app.services.portal import audit, domain_progress, now_utc, points_breakdown
+from app.services.portal import audit, domain_progress, notify, now_utc, points_breakdown
+from app.services.proctoring import proctoring_summary
 from app.services.student_authorization import (
     authorization_summary,
     bulk_import_student_emails,
@@ -49,6 +51,11 @@ class CreateEmailAuthorizationPayload(BaseModel):
 
 class UpdateEmailAuthorizationPayload(BaseModel):
     is_active: Optional[bool] = None
+
+
+class ReopenStudentAssessmentPayload(BaseModel):
+    attempt_id: Optional[int] = None
+    reason: Optional[str] = None
 
 
 def _auth_record_payload(row: StudentEmailAuthorization, user_by_email: dict[str, User]) -> dict:
@@ -550,6 +557,64 @@ def student_detail(
         .all()
     )
 
+    # Compute per-assessment chronological attempt numbers and active reopen status
+    chron_attempts = (
+        AssessmentAttempt.query.filter_by(student_id=student.id)
+        .order_by(AssessmentAttempt.started_at.asc(), AssessmentAttempt.id.asc())
+        .all()
+    )
+    attempt_numbers: dict[int, int] = {}
+    per_assessment_counts: dict[int, int] = {}
+    has_active_attempt: set[int] = set()
+    used_auth_ids: set[int] = set()
+    for ca in chron_attempts:
+        num = per_assessment_counts.get(ca.assessment_id, 0) + 1
+        per_assessment_counts[ca.assessment_id] = num
+        attempt_numbers[ca.id] = num
+        if ca.status == "in_progress":
+            has_active_attempt.add(ca.assessment_id)
+        if ca.authorization_id:
+            used_auth_ids.add(ca.authorization_id)
+
+    now = now_utc()
+    unlock_auths = (
+        AssessmentAuthorization.query.filter_by(
+            student_id=student.id,
+            authorization_type="student_unlock",
+        )
+        .order_by(AssessmentAuthorization.created_at.asc(), AssessmentAuthorization.id.asc())
+        .all()
+    )
+    unused_active_assessments = {
+        auth.assessment_id
+        for auth in unlock_auths
+        if auth.is_active and (not auth.valid_until or auth.valid_until >= now) and auth.id not in used_auth_ids
+    }
+
+    reopenings_data = []
+    for auth in unlock_auths:
+        if auth.id in used_auth_ids:
+            r_status = "used"
+        elif auth.is_active and (not auth.valid_until or auth.valid_until >= now):
+            r_status = "reopened"
+        else:
+            r_status = "inactive"
+        reopenings_data.append(
+            {
+                "authorization_id": auth.id,
+                "assessment_id": auth.assessment_id,
+                "assessment_name": auth.assessment.title if auth.assessment else "Assessment",
+                "domain": auth.assessment.domain.name if auth.assessment and auth.assessment.domain else None,
+                "source_attempt_id": auth.source_attempt_id,
+                "attempt_number": (per_assessment_counts.get(auth.assessment_id, 0) + 1) if r_status == "reopened" else None,
+                "status": r_status,
+                "reason": auth.reason or "Admin reopened assessment",
+                "reopened_by": auth.authorized_by,
+                "reopened_by_name": auth.authorizer.name if auth.authorizer else "Administrator",
+                "reopened_at": iso(auth.created_at),
+            }
+        )
+
     total_attended = sum(
         1 for a in attempts if a.attended and a.status in ("submitted", "graded")
     )
@@ -570,10 +635,37 @@ def student_detail(
             or (a.assessment.scheduled_start if a.assessment else None)
             or a.created_at
         )
+        total_marks = a.total_marks if a.total_marks is not None else (a.assessment.total_marks if a.assessment else None)
+        pct = (
+            round((a.score / total_marks) * 100)
+            if a.score is not None and total_marks and total_marks > 0
+            else None
+        )
+        proc = proctoring_summary(a)
+        if a.terminated_reason:
+            attempt_state = "terminated"
+        elif a.status == "in_progress":
+            attempt_state = "in_progress"
+        elif (not a.attended) or a.status == "absent":
+            attempt_state = "absent"
+        elif a.status == "graded":
+            attempt_state = "graded"
+        else:
+            attempt_state = "submitted"
+
+        reopen_auth = getattr(a, "reopen_authorization", None)
+        can_reopen = bool(
+            a.assessment
+            and a.assessment.status in ("published", "closed")
+            and a.assessment_id not in has_active_attempt
+            and a.assessment_id not in unused_active_assessments
+        )
         assessment_history.append(
             {
                 "attempt_id": a.id,
                 "assessment_id": a.assessment_id,
+                "attempt_number": attempt_numbers.get(a.id, 1),
+                "attempt_state": attempt_state,
                 "assessment_name": a.assessment.title if a.assessment else "Assessment",
                 "domain": a.assessment.domain.name if a.assessment and a.assessment.domain else None,
                 "assessment_type": a.assessment.assessment_type if a.assessment else None,
@@ -582,9 +674,28 @@ def student_detail(
                 "status": a.status,
                 "attended": bool(a.attended),
                 "score": a.score,
-                "total_marks": a.total_marks if a.total_marks is not None else (a.assessment.total_marks if a.assessment else None),
+                "total_marks": total_marks,
+                "percentage": pct,
+                "time_taken_seconds": a.time_taken_seconds,
                 "attendance_points": a.attendance_points,
                 "total_points_awarded": a.total_points_awarded,
+                "terminated_reason": a.terminated_reason,
+                "is_terminated": proc["is_terminated"],
+                "proctoring_status": proc["proctoring_status"],
+                "submission_mode": proc["submission_mode"],
+                "violation_timestamp": proc["violation_timestamp"],
+                "violations": proc["violations"],
+                "can_reopen": can_reopen,
+                "reopen_info": (
+                    {
+                        "authorization_id": reopen_auth.id,
+                        "reopened_by_name": reopen_auth.authorizer.name if reopen_auth.authorizer else "Administrator",
+                        "reopened_at": iso(reopen_auth.created_at),
+                        "reason": reopen_auth.reason,
+                    }
+                    if reopen_auth
+                    else None
+                ),
                 "started_at": iso(a.started_at),
                 "submitted_at": iso(a.submitted_at),
                 "graded_at": iso(a.graded_at),
@@ -626,6 +737,280 @@ def student_detail(
                     "total_attempts": len(attempts),
                 },
                 "history": assessment_history,
+                "reopenings": reopenings_data,
             },
         }
+    )
+
+
+def _student_reopen_eligibility(student_id: int, assessment: Assessment) -> tuple[bool, Optional[str]]:
+    if assessment.status not in ("published", "closed"):
+        return False, "Draft or archived assessments cannot be reopened."
+    active = AssessmentAttempt.query.filter_by(
+        student_id=student_id,
+        assessment_id=assessment.id,
+        status="in_progress",
+    ).first()
+    if active is not None:
+        return False, "Student already has an active in-progress attempt for this assessment."
+
+    now = now_utc()
+    used_auth_ids = {
+        row[0]
+        for row in db.session.query(AssessmentAttempt.authorization_id)
+        .filter(
+            AssessmentAttempt.student_id == student_id,
+            AssessmentAttempt.assessment_id == assessment.id,
+            AssessmentAttempt.authorization_id.isnot(None),
+        )
+        .all()
+    }
+    unlocks = AssessmentAuthorization.query.filter_by(
+        student_id=student_id,
+        assessment_id=assessment.id,
+        authorization_type="student_unlock",
+        is_active=True,
+    ).all()
+    unused = [
+        u for u in unlocks if (not u.valid_until or u.valid_until >= now) and u.id not in used_auth_ids
+    ]
+    if unused:
+        return False, "This assessment has already been reopened and is awaiting the student's new attempt."
+    return True, None
+
+
+def _build_assessment_timeline(student_id: int, assessment_id: int) -> list[dict]:
+    attempts = (
+        AssessmentAttempt.query.filter_by(student_id=student_id, assessment_id=assessment_id)
+        .order_by(AssessmentAttempt.started_at.asc(), AssessmentAttempt.id.asc())
+        .all()
+    )
+    unlocks = (
+        AssessmentAuthorization.query.filter_by(
+            student_id=student_id,
+            assessment_id=assessment_id,
+            authorization_type="student_unlock",
+        )
+        .order_by(AssessmentAuthorization.created_at.asc(), AssessmentAuthorization.id.asc())
+        .all()
+    )
+    now = now_utc()
+    used_auth_ids = {a.authorization_id for a in attempts if a.authorization_id}
+    timeline: list[dict] = []
+
+    for idx, a in enumerate(attempts, start=1):
+        proc = proctoring_summary(a)
+        total_marks = a.total_marks if a.total_marks is not None else (a.assessment.total_marks if a.assessment else 0)
+        pct = round((a.score / total_marks) * 100) if a.score is not None and total_marks and total_marks > 0 else None
+        if a.terminated_reason:
+            state = "terminated"
+        elif a.status == "in_progress":
+            state = "in_progress"
+        elif (not a.attended) or a.status == "absent":
+            state = "absent"
+        elif a.status == "graded":
+            state = "graded"
+        else:
+            state = "submitted"
+        reopen_auth = getattr(a, "reopen_authorization", None)
+        timeline.append(
+            {
+                "attempt_number": idx,
+                "attempt_id": a.id,
+                "authorization_id": a.authorization_id,
+                "state": state,
+                "status": a.status,
+                "score": a.score,
+                "total_marks": total_marks,
+                "percentage": pct,
+                "total_points_awarded": int(a.total_points_awarded or 0),
+                "terminated_reason": a.terminated_reason,
+                "reason": a.terminated_reason or (reopen_auth.reason if reopen_auth else None),
+                "proctoring_status": proc["proctoring_status"],
+                "submission_mode": proc["submission_mode"],
+                "violation_timestamp": proc["violation_timestamp"],
+                "violations": proc["violations"],
+                "reopened_by_name": (
+                    reopen_auth.authorizer.name if reopen_auth and reopen_auth.authorizer else None
+                ),
+                "reopened_at": iso(reopen_auth.created_at) if reopen_auth else None,
+                "reopen_reason": reopen_auth.reason if reopen_auth else None,
+                "started_at": iso(a.started_at),
+                "submitted_at": iso(a.submitted_at),
+                "graded_at": iso(a.graded_at),
+            }
+        )
+
+    pending_num = len(attempts) + 1
+    for auth in unlocks:
+        if auth.id in used_auth_ids:
+            continue
+        if not auth.is_active or (auth.valid_until and auth.valid_until < now):
+            continue
+        timeline.append(
+            {
+                "attempt_number": pending_num,
+                "attempt_id": None,
+                "authorization_id": auth.id,
+                "state": "reopened",
+                "status": "reopened",
+                "score": None,
+                "total_marks": auth.assessment.total_marks if auth.assessment else None,
+                "percentage": None,
+                "total_points_awarded": 0,
+                "terminated_reason": None,
+                "reason": auth.reason or "Admin reopened assessment",
+                "proctoring_status": "clean",
+                "submission_mode": "reopened",
+                "violation_timestamp": None,
+                "violations": [],
+                "reopened_by_name": auth.authorizer.name if auth.authorizer else "Administrator",
+                "reopened_at": iso(auth.created_at),
+                "reopen_reason": auth.reason or "Admin reopened assessment",
+                "started_at": None,
+                "submitted_at": None,
+                "graded_at": None,
+            }
+        )
+        pending_num += 1
+    return timeline
+
+
+@router.get("/students/{student_id:int}/attempts/{attempt_id:int}")
+def student_attempt_detail(
+    student_id: int,
+    attempt_id: int,
+    current_user: User = Depends(require_roles("admin")),
+):
+    student = db.session.get(User, student_id)
+    if student is None or student.role != "student":
+        raise ApiError("Student not found.", 404, "not_found")
+    attempt = db.session.get(AssessmentAttempt, attempt_id)
+    if attempt is None or attempt.student_id != student.id:
+        raise ApiError("Assessment attempt not found.", 404, "not_found")
+
+    assessment = attempt.assessment
+    timeline = _build_assessment_timeline(student.id, attempt.assessment_id)
+    matching = next((t for t in timeline if t["attempt_id"] == attempt.id), None)
+    can_reopen, reopen_blocked_reason = _student_reopen_eligibility(student.id, assessment)
+
+    detail = attempt_public(attempt, include_detail=True)
+    total_marks = detail.get("total_marks") if detail.get("total_marks") is not None else (assessment.total_marks if assessment else 0)
+    detail["total_marks"] = total_marks
+    detail["percentage"] = (
+        round((detail["score"] / total_marks) * 100)
+        if detail.get("score") is not None and total_marks and total_marks > 0
+        else None
+    )
+    detail["attempt_number"] = matching["attempt_number"] if matching else 1
+    detail["attempt_state"] = matching["state"] if matching else detail["status"]
+    detail["can_reopen"] = can_reopen
+    detail["reopen_blocked_reason"] = reopen_blocked_reason
+
+    return ok(
+        {
+            "student": {
+                "id": student.id,
+                "name": student.name,
+                "email": student.email,
+                "register_number": student.register_number,
+                "department": student.department,
+                "year": student.year,
+                "section": student.section,
+            },
+            "assessment": {
+                "id": assessment.id,
+                "title": assessment.title,
+                "assessment_type": assessment.assessment_type,
+                "domain": assessment.domain.name if assessment.domain else None,
+                "total_marks": assessment.total_marks,
+                "max_attempts": assessment.max_attempts,
+                "time_limit_minutes": assessment.time_limit_minutes,
+                "status": assessment.status,
+            },
+            "attempt": detail,
+            "assessment_attempts": timeline,
+        }
+    )
+
+
+@router.post("/students/{student_id:int}/assessments/{assessment_id:int}/reopen")
+def reopen_student_assessment(
+    student_id: int,
+    assessment_id: int,
+    payload: ReopenStudentAssessmentPayload,
+    current_user: User = Depends(require_roles("admin")),
+):
+    student = db.session.get(User, student_id)
+    if student is None or student.role != "student":
+        raise ApiError("Student not found.", 404, "not_found")
+    assessment = db.session.get(Assessment, assessment_id)
+    if assessment is None:
+        raise ApiError("Assessment not found.", 404, "not_found")
+
+    can_reopen, blocked_reason = _student_reopen_eligibility(student.id, assessment)
+    if not can_reopen:
+        status_code = 400 if assessment.status not in ("published", "closed") else 409
+        raise ApiError(blocked_reason or "Cannot reopen assessment.", status_code, "reopen_not_allowed")
+
+    source_attempt = None
+    if payload.attempt_id is not None:
+        source_attempt = db.session.get(AssessmentAttempt, payload.attempt_id)
+        if source_attempt is None or source_attempt.student_id != student.id or source_attempt.assessment_id != assessment.id:
+            raise ApiError("Source attempt not found for this student and assessment.", 404, "not_found")
+    else:
+        source_attempt = (
+            AssessmentAttempt.query.filter_by(student_id=student.id, assessment_id=assessment.id)
+            .order_by(AssessmentAttempt.started_at.desc(), AssessmentAttempt.id.desc())
+            .first()
+        )
+
+    clean_reason = (payload.reason or "").strip() or "Admin reopened assessment"
+    auth = AssessmentAuthorization(
+        assessment_id=assessment.id,
+        student_id=student.id,
+        authorized_by=current_user.id,
+        authorization_type="student_unlock",
+        extra_attempts=1,
+        source_attempt_id=source_attempt.id if source_attempt else None,
+        reason=clean_reason,
+        is_active=True,
+    )
+    db.session.add(auth)
+    db.session.flush()
+
+    audit(
+        current_user.id,
+        "assessment.student_reopen",
+        target_type="AssessmentAuthorization",
+        target_id=auth.id,
+        description=f"Reopened '{assessment.title}' for {student.name}",
+        new_value={
+            "student_id": student.id,
+            "assessment_id": assessment.id,
+            "source_attempt_id": auth.source_attempt_id,
+            "reason": clean_reason,
+        },
+    )
+    notify(
+        student.id,
+        "Assessment reopened",
+        f"An administrator reopened “{assessment.title}” for another attempt.",
+        "info",
+        link_url=f"/student/assessments?id={assessment.id}",
+    )
+    db.session.commit()
+
+    return ok(
+        {
+            "authorization_id": auth.id,
+            "assessment_id": assessment.id,
+            "student_id": student.id,
+            "source_attempt_id": auth.source_attempt_id,
+            "reason": auth.reason,
+            "reopened_by_name": current_user.name,
+            "reopened_at": iso(auth.created_at),
+            "assessment_attempts": _build_assessment_timeline(student.id, assessment.id),
+        },
+        201,
     )
