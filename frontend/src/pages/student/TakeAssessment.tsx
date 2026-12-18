@@ -496,8 +496,16 @@ export default function TakeAssessment() {
 
   const gatePassed = screenActive && isFullscreen;
   useEffect(() => {
-    if (gatePassed && !data?.finished) armedRef.current = true;
+    if (!gatePassed || data?.finished || armedRef.current) return;
+    armedRef.current = true;
+    // Reload and exit are not violations, but the admin event log should show the gap.
+    if (data?.resumed) api.post(`/attempts/${attemptId}/integrity`, { event: "resumed" }).catch(() => {});
   }, [gatePassed, data?.finished]);
+
+  // A reloaded page starts with the server's count, not a fresh three.
+  useEffect(() => {
+    if (data?.warnings_left != null && data.warnings_left < 3) setWarningsLeft(data.warnings_left);
+  }, [data?.warnings_left]);
 
   useEffect(() => {
     if (data?.finished) return;

@@ -19,6 +19,11 @@ WARNING_EVENTS = {
 MAX_WARNINGS = 3
 
 
+def warnings_left(attempt: AssessmentAttempt) -> int:
+    used = sum(1 for f in attempt.integrity_flags or [] if f.get("event") in WARNING_EVENTS)
+    return max(MAX_WARNINGS - used, 0)
+
+
 def _terminate(attempt: AssessmentAttempt, event: str, text: str) -> str:
     # No apply_betting_points here: a terminated test earns no locked or attendance points.
     now = now_utc()

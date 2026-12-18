@@ -85,7 +85,7 @@ from app.services.practice import (
     run_practice_code,
     submit_practice_code,
 )
-from app.services.proctoring import record_integrity_event
+from app.services.proctoring import record_integrity_event, warnings_left
 from app.services.preferences import get_settings, update_settings
 from app.services.insights import student_insights
 from app.services.profile import own_profile
@@ -206,6 +206,7 @@ def _attempt_payload(attempt: AssessmentAttempt, resumed: bool = False):
         "deadline": iso(deadline),
         "server_time": iso(now_utc()),
         "resumed": resumed,
+        "warnings_left": warnings_left(attempt),
     }
 
 

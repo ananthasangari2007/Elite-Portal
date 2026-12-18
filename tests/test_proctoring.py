@@ -65,6 +65,15 @@ def test_warning_count_survives_resume(client):
     assert again["action"] == "warn"
 
 
+def test_reloaded_attempt_reports_warnings_left(client):
+    # A reloaded page must show the real count, not assume all warnings are left.
+    attempt_id = _setup(client)
+    assert client.get(f"/api/v1/attempts/{attempt_id}").json()["data"]["warnings_left"] == 3
+    _event(client, attempt_id, "screen_share_stopped")
+    _event(client, attempt_id, "camera_off")
+    assert client.get(f"/api/v1/attempts/{attempt_id}").json()["data"]["warnings_left"] == 1
+
+
 def test_unknown_event_recorded_but_ignored(client):
     attempt_id = _setup(client)
     data = _event(client, attempt_id, "mouse_wiggle")
