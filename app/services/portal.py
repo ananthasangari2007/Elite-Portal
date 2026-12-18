@@ -11,6 +11,7 @@ from zoneinfo import ZoneInfo
 
 from sqlalchemy import func, or_
 from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import joinedload
 
 from app import db
 from app.models import (
@@ -341,27 +342,139 @@ def domain_progress(student_id: int, domain_id: int) -> dict:
     }
 
 
-def current_streak(student_id: int) -> int:
-    rows = (
-        db.session.query(TaskEvidence.submission_date)
-        .filter(TaskEvidence.student_id == student_id, TaskEvidence.status == "approved")
-        .group_by(TaskEvidence.submission_date)
-        .order_by(TaskEvidence.submission_date.desc())
+def domain_progress_map(student_id: int, domain_ids: list[int]) -> dict[int, dict]:
+    """Return batched learning-day progress and next incomplete day per domain."""
+    if not domain_ids:
+        return {}
+
+    pub_counts: dict[int, int] = {}
+    for dom_id, cnt in (
+        db.session.query(LearningDay.domain_id, func.count(LearningDay.id))
+        .filter(LearningDay.domain_id.in_(domain_ids), LearningDay.status == "published")
+        .group_by(LearningDay.domain_id)
+        .all()
+    ):
+        pub_counts[dom_id] = int(cnt)
+
+    comp_counts: dict[int, int] = {}
+    for dom_id, cnt in (
+        db.session.query(LearningDay.domain_id, func.count(func.distinct(LearningDay.id)))
+        .join(ContentCompletion, ContentCompletion.learning_day_id == LearningDay.id)
+        .filter(
+            LearningDay.domain_id.in_(domain_ids),
+            ContentCompletion.student_id == student_id,
+            ContentCompletion.is_day_complete.is_(True),
+        )
+        .group_by(LearningDay.domain_id)
+        .all()
+    ):
+        comp_counts[dom_id] = int(cnt)
+
+    candidate_days = (
+        LearningDay.query.filter(
+            LearningDay.domain_id.in_(domain_ids),
+            LearningDay.status.in_(["published", "locked"]),
+        )
+        .order_by(LearningDay.domain_id.asc(), LearningDay.day_number.asc())
         .all()
     )
-    approved = {r[0] for r in rows}
-    if not approved:
-        return 0
-    cursor = business_date()
-    if cursor not in approved:
-        cursor = cursor - timedelta(days=1)
-        if cursor not in approved:
-            return 0
-    streak = 0
-    while cursor in approved:
-        streak += 1
-        cursor = cursor - timedelta(days=1)
-    return streak
+    completed_day_ids: set[int] = set()
+    if candidate_days:
+        completed_day_ids = {
+            c.learning_day_id
+            for c in ContentCompletion.query.filter(
+                ContentCompletion.student_id == student_id,
+                ContentCompletion.is_day_complete.is_(True),
+                ContentCompletion.learning_day_id.in_([d.id for d in candidate_days]),
+            ).all()
+        }
+
+    next_by_domain: dict[int, dict] = {}
+    for day in candidate_days:
+        if day.domain_id not in next_by_domain and day.id not in completed_day_ids:
+            next_by_domain[day.domain_id] = {
+                "id": day.id,
+                "day_number": day.day_number,
+                "title": day.title,
+            }
+
+    result: dict[int, dict] = {}
+    for dom_id in domain_ids:
+        published = pub_counts.get(dom_id, 0)
+        completed = comp_counts.get(dom_id, 0)
+        result[dom_id] = {
+            "published_days": published,
+            "completed_days": completed,
+            "percent": round((completed / published) * 100) if published else 0,
+            "next_day": next_by_domain.get(dom_id),
+        }
+    return result
+
+
+def _streak_summary(student_id: int) -> dict:
+    today = business_date()
+    week_start = today - timedelta(days=6)
+    rows = (
+        db.session.query(TaskEvidence.submission_date, TaskEvidence.status, EliteTask.title)
+        .join(EliteTask, TaskEvidence.task_id == EliteTask.id)
+        .filter(
+            TaskEvidence.student_id == student_id,
+            TaskEvidence.status.in_(["approved", "pending", "rejected"]),
+        )
+        .all()
+    )
+    approved = {d for d, st, _ in rows if st == "approved"}
+    pending = {d for d, st, _ in rows if st == "pending"}
+    week_items: dict[date, list[dict]] = {}
+    for d, st, title in rows:
+        if d >= week_start:
+            week_items.setdefault(d, []).append({"title": title, "status": st})
+
+    current = 0
+    if approved:
+        cursor = today if today in approved else today - timedelta(days=1)
+        while cursor in approved:
+            current += 1
+            cursor = cursor - timedelta(days=1)
+
+    best = 0
+    run = 0
+    prev: date | None = None
+    for d in sorted(approved):
+        run = run + 1 if prev is not None and d == prev + timedelta(days=1) else 1
+        if run > best:
+            best = run
+        prev = d
+
+    streak_week = []
+    for offset in range(6, -1, -1):
+        d = today - timedelta(days=offset)
+        items = week_items.get(d, [])
+        approved_count = sum(1 for item in items if item["status"] == "approved")
+        pending_count = sum(1 for item in items if item["status"] == "pending")
+        is_active = d in approved
+        streak_week.append(
+            {
+                "date": d.isoformat(),
+                "label": "Today" if offset == 0 else d.strftime("%a"),
+                "active": is_active,
+                "pending": (d in pending) and not is_active,
+                "is_today": offset == 0,
+                "approved_count": approved_count,
+                "pending_count": pending_count,
+                "items": items,
+            }
+        )
+
+    return {
+        "current_streak": current,
+        "best_streak": best,
+        "streak_week": streak_week,
+    }
+
+
+def current_streak(student_id: int) -> int:
+    return _streak_summary(student_id)["current_streak"]
 
 
 # ── Daily task submission (one per student per task per business day) ──────────────
@@ -593,30 +706,7 @@ def student_leaderboard_ranks(student_id: int) -> dict:
 def student_dashboard(student_id: int) -> dict:
     domains = enrolled_domains(student_id)
     domain_ids = [d.id for d in domains]
-
-    pub_counts = {}
-    comp_counts = {}
-    if domain_ids:
-        for dom_id, cnt in (
-            db.session.query(LearningDay.domain_id, func.count(LearningDay.id))
-            .filter(LearningDay.domain_id.in_(domain_ids), LearningDay.status == "published")
-            .group_by(LearningDay.domain_id)
-            .all()
-        ):
-            pub_counts[dom_id] = int(cnt)
-
-        for dom_id, cnt in (
-            db.session.query(LearningDay.domain_id, func.count(func.distinct(LearningDay.id)))
-            .join(ContentCompletion, ContentCompletion.learning_day_id == LearningDay.id)
-            .filter(
-                LearningDay.domain_id.in_(domain_ids),
-                ContentCompletion.student_id == student_id,
-                ContentCompletion.is_day_complete.is_(True),
-            )
-            .group_by(LearningDay.domain_id)
-            .all()
-        ):
-            comp_counts[dom_id] = int(cnt)
+    progress_by_domain = domain_progress_map(student_id, domain_ids)
 
     progress = [
         {
@@ -625,14 +715,15 @@ def student_dashboard(student_id: int) -> dict:
             "name": d.name,
             "color": d.color,
             "icon": d.icon,
-            "published_days": pub_counts.get(d.id, 0),
-            "completed_days": comp_counts.get(d.id, 0),
-            "percent": round((comp_counts.get(d.id, 0) / pub_counts[d.id]) * 100)
-            if pub_counts.get(d.id, 0)
-            else 0,
+            **progress_by_domain[d.id],
         }
         for d in domains
     ]
+    continue_learning = next(
+        (p for p in progress if p["next_day"] is not None),
+        progress[0] if progress else None,
+    )
+    streak = _streak_summary(student_id)
 
     videos_completed = 0
     for (watched,) in (
@@ -710,7 +801,10 @@ def student_dashboard(student_id: int) -> dict:
         "total_points": points_total(student_id),
         "videos_completed": videos_completed,
         "assessments_completed": assessments_completed,
-        "current_streak": current_streak(student_id),
+        "current_streak": streak["current_streak"],
+        "best_streak": streak["best_streak"],
+        "streak_week": streak["streak_week"],
+        "continue_learning": continue_learning,
         "progress": progress,
         "faculty_instructions": faculty_instructions,
         "today_tasks": [
@@ -737,26 +831,30 @@ def student_dashboard(student_id: int) -> dict:
             }
             for a in upcoming
         ],
-        "recent_activity": [
-            {
-                "id": e.id,
-                "points": e.points,
-                "type": e.transaction_type,
-                "description": e.description,
-                "created_at": iso(e.created_at),
-            }
-            for e in recent
-        ]
-        + [
-            {
-                "id": f"c{cc.id}",
-                "points": 0,
-                "type": "content_completion",
-                "description": f"Completed learning day: {cc.learning_day.title}",
-                "created_at": iso(cc.completed_at),
-            }
-            for cc in recent_completions
-        ],
+        "recent_activity": sorted(
+            [
+                {
+                    "id": e.id,
+                    "points": e.points,
+                    "type": e.transaction_type,
+                    "description": e.description,
+                    "created_at": iso(e.created_at),
+                }
+                for e in recent
+            ]
+            + [
+                {
+                    "id": f"c{cc.id}",
+                    "points": 0,
+                    "type": "content_completion",
+                    "description": f"Completed learning day: {cc.learning_day.title}",
+                    "created_at": iso(cc.completed_at or cc.created_at),
+                }
+                for cc in recent_completions
+            ],
+            key=lambda item: item["created_at"] or "",
+            reverse=True,
+        ),
     }
 
 
@@ -1040,4 +1138,137 @@ def admin_dashboard() -> dict:
             "email": "configured" if _get_cfg("MAIL_SERVER") else "not-configured",
             "timezone": _get_cfg("INSTITUTION_TIMEZONE", "Asia/Kolkata"),
         },
+    }
+
+
+def student_results(
+    student_id: int,
+    *,
+    domain_id: int | None = None,
+    status_filter: str | None = None,
+    assessment_type: str | None = None,
+) -> dict:
+    """Return latest completed attempt per assessment for a student, honoring visibility policies."""
+    attempts = (
+        AssessmentAttempt.query.options(
+            joinedload(AssessmentAttempt.assessment).joinedload(Assessment.domain)
+        )
+        .filter(
+            AssessmentAttempt.student_id == student_id,
+            AssessmentAttempt.status != "in_progress",
+        )
+        .order_by(
+            AssessmentAttempt.submitted_at.desc().nullslast(),
+            AssessmentAttempt.id.desc(),
+        )
+        .all()
+    )
+
+    latest_by_assessment: dict[int, AssessmentAttempt] = {}
+    attempt_counts: dict[int, int] = {}
+    for attempt in attempts:
+        aid = attempt.assessment_id
+        attempt_counts[aid] = attempt_counts.get(aid, 0) + 1
+        if aid not in latest_by_assessment:
+            latest_by_assessment[aid] = attempt
+
+    enrolled = enrolled_domains(student_id)
+    domain_map: dict[int, dict] = {
+        d.id: {"id": d.id, "code": d.code, "name": d.name} for d in enrolled
+    }
+
+    all_items: list[dict] = []
+    for attempt in latest_by_assessment.values():
+        assessment = attempt.assessment
+        if assessment is None:
+            continue
+        domain = assessment.domain
+        if domain is not None and domain.id not in domain_map:
+            domain_map[domain.id] = {"id": domain.id, "code": domain.code, "name": domain.name}
+
+        policy = (assessment.show_results_after or "submission").lower()
+        if policy == "never":
+            visibility = "hidden"
+        elif policy == "grading" and attempt.status != "graded":
+            visibility = "pending_grading"
+        else:
+            visibility = "released"
+
+        total_marks = (
+            attempt.total_marks
+            if attempt.total_marks is not None
+            else (assessment.total_marks or 0)
+        )
+        released = visibility == "released"
+        score = attempt.score if released else None
+        percent = (
+            round((score / total_marks) * 100)
+            if released and score is not None and total_marks > 0
+            else None
+        )
+
+        all_items.append(
+            {
+                "attempt_id": attempt.id,
+                "assessment_id": attempt.assessment_id,
+                "title": assessment.title,
+                "assessment_type": assessment.assessment_type,
+                "domain_id": assessment.domain_id,
+                "domain": domain.name if domain else None,
+                "domain_code": domain.code if domain else None,
+                "status": attempt.status,
+                "result_visibility": visibility,
+                "can_view_detail": released,
+                "score": score,
+                "total_marks": total_marks,
+                "percent": percent,
+                "feedback": attempt.feedback if released else None,
+                "time_taken_seconds": attempt.time_taken_seconds,
+                "attempts_count": attempt_counts.get(attempt.assessment_id, 1),
+                "attended": bool(attempt.attended),
+                "locked_points": int(attempt.locked_points or 0),
+                "attendance_points": int(attempt.attendance_points or 0),
+                "total_points_awarded": int(attempt.total_points_awarded or 0),
+                "points_rule_applied": attempt.points_rule_applied,
+                "show_results_after": policy,
+                "show_correct_answers": bool(assessment.show_correct_answers),
+                "started_at": iso(attempt.started_at),
+                "submitted_at": iso(attempt.submitted_at),
+                "graded_at": iso(attempt.graded_at),
+            }
+        )
+
+    percents = [
+        item["percent"]
+        for item in all_items
+        if item["result_visibility"] == "released" and item["percent"] is not None
+    ]
+    summary = {
+        "total_results": len(all_items),
+        "released_count": sum(1 for item in all_items if item["result_visibility"] == "released"),
+        "graded_count": sum(1 for item in all_items if item["status"] == "graded"),
+        "pending_count": sum(1 for item in all_items if item["result_visibility"] == "pending_grading"),
+        "hidden_count": sum(1 for item in all_items if item["result_visibility"] == "hidden"),
+        "average_percent": round(sum(percents) / len(percents)) if percents else None,
+        "best_percent": max(percents) if percents else None,
+        "total_points_awarded": sum(item["total_points_awarded"] for item in all_items),
+    }
+
+    status_clean = (status_filter or "").strip().lower() or None
+    type_clean = (assessment_type or "").strip().lower() or None
+
+    filtered = []
+    for item in all_items:
+        if domain_id is not None and item["domain_id"] != domain_id:
+            continue
+        if status_clean and item["status"] != status_clean and item["result_visibility"] != status_clean:
+            continue
+        if type_clean and item["assessment_type"] != type_clean:
+            continue
+        filtered.append(item)
+
+    return {
+        "summary": summary,
+        "domains": list(domain_map.values()),
+        "results": filtered,
     }

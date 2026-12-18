@@ -14,6 +14,7 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from app import db
 from app.fastapi.auth import ApiError, get_current_user, require_roles
+from app.fastapi.ratelimit import rate_limit
 from app.fastapi.utils import (
     assessment_public,
     attempt_public,
@@ -44,6 +45,7 @@ from app.models.domain import (
     LearningMaterial,
     StudentDomainEnrollment,
 )
+from app.models.practice import PracticeQuestion, PracticeSubmission
 from app.models.platform import (
     Announcement,
     Appeal,
@@ -62,6 +64,7 @@ from app.services.portal import (
     business_date,
     can_submit_daily_task,
     domain_progress,
+    domain_progress_map,
     enrolled_domain_ids,
     enrolled_domains,
     find_ledger_entry,
@@ -70,8 +73,23 @@ from app.services.portal import (
     points_breakdown,
     student_dashboard,
     student_leaderboard_ranks,
+    student_results,
     submit_daily_task,
 )
+from app.services.practice import (
+    domain_practice_questions,
+    practice_overview,
+    practice_question_public,
+    practice_submission_public,
+    run_free_compiler,
+    run_practice_code,
+    submit_practice_code,
+)
+from app.services.proctoring import record_integrity_event, warnings_left
+from app.services.preferences import get_settings, update_settings
+from app.services.insights import student_insights
+from app.services.profile import own_profile
+from app.services.rewards import student_rewards
 from config import Config
 
 logger = logging.getLogger("elite_portal.student_router")
@@ -94,6 +112,8 @@ class RunCodePayload(BaseModel):
     code: Optional[str] = ""
     stdin: Optional[str] = ""
     custom_input: Optional[str] = ""
+    mode: Optional[str] = "custom"
+    question_id: Optional[int] = None
 
 
 class SubmitCodePayload(BaseModel):
@@ -127,6 +147,17 @@ class CreateAppealPayload(BaseModel):
     evidence_id: Optional[int] = None
     reason: Optional[str] = ""
     supporting_info: Optional[str] = None
+
+
+class PracticeSubmitPayload(BaseModel):
+    language: Optional[str] = "python"
+    code: Optional[str] = ""
+
+
+class FreeCompilerPayload(BaseModel):
+    language: Optional[str] = "python"
+    code: Optional[str] = ""
+    stdin: Optional[str] = ""
 
 
 def _require_domain(user: User, domain_id: int):
@@ -175,6 +206,7 @@ def _attempt_payload(attempt: AssessmentAttempt, resumed: bool = False):
         "deadline": iso(deadline),
         "server_time": iso(now_utc()),
         "resumed": resumed,
+        "warnings_left": warnings_left(attempt),
     }
 
 
@@ -262,11 +294,59 @@ def my_points(user: User = Depends(require_roles("student"))):
     )
 
 
+@router.get("/student/insights")
+def my_insights(user: User = Depends(require_roles("student"))):
+    return ok(student_insights(user.id))
+
+
+@router.get("/student/profile")
+def my_profile(user: User = Depends(require_roles("student"))):
+    return ok(own_profile(user))
+
+
+@router.get("/student/rewards")
+def my_rewards(user: User = Depends(require_roles("student"))):
+    return ok(student_rewards(user.id))
+
+
+@router.get("/student/settings")
+def my_settings(user: User = Depends(require_roles("student"))):
+    return ok(get_settings(user.id))
+
+
+@router.patch("/student/settings")
+def update_my_settings(payload: dict[str, Any], user: User = Depends(require_roles("student"))):
+    return ok(update_settings(user.id, payload))
+
+
 @router.get("/domains")
 def list_domains(user: User = Depends(get_current_user)):
     domains = Domain.query.filter_by(is_active=True).order_by(Domain.is_compulsory.desc(), Domain.name).all()
     enrolled = set(enrolled_domain_ids(user.id)) if user.role == "student" else set()
     return ok([{**domain_public(d), "enrolled": d.id in enrolled} for d in domains])
+
+
+def _enrolled_domain_items(student_id: int, domains: list[Domain]) -> list[dict]:
+    if not domains:
+        return []
+    domain_ids = [d.id for d in domains]
+    progress_by_domain = domain_progress_map(student_id, domain_ids)
+    enrolled_at_map = {
+        row.domain_id: iso(row.enrolled_at)
+        for row in StudentDomainEnrollment.query.filter(
+            StudentDomainEnrollment.student_id == student_id,
+            StudentDomainEnrollment.is_active.is_(True),
+            StudentDomainEnrollment.domain_id.in_(domain_ids),
+        ).all()
+    }
+    return [
+        {
+            **domain_public(d),
+            "enrolled_at": enrolled_at_map.get(d.id),
+            "progress": progress_by_domain[d.id],
+        }
+        for d in domains
+    ]
 
 
 @router.get("/student/domains")
@@ -276,9 +356,7 @@ def my_domains(user: User = Depends(require_roles("student"))):
     max_optional = int(getattr(Config, "MAX_OPTIONAL_DOMAINS", 2))
     return ok(
         {
-            "enrolled": [
-                {**domain_public(d), "progress": domain_progress(user.id, d.id)} for d in domains
-            ],
+            "enrolled": _enrolled_domain_items(user.id, domains),
             "available": [domain_public(d) for d in all_domains if d.id not in {x.id for x in domains}],
             "max_optional": max_optional,
         }
@@ -350,10 +428,7 @@ def select_domains(payload: SelectDomainsPayload, user: User = Depends(require_r
     return ok(
         {
             "message": "Domain selection saved.",
-            "enrolled": [
-                {**domain_public(d), "progress": domain_progress(user.id, d.id)}
-                for d in enrolled_domains(user.id)
-            ],
+            "enrolled": _enrolled_domain_items(user.id, enrolled_domains(user.id)),
         }
     )
 
@@ -738,8 +813,20 @@ def run_code_test(attempt_id: int, payload: RunCodePayload, user: User = Depends
     if not code.strip():
         raise ApiError("Code cannot be empty.", 400, "empty_code")
 
-    from app.services.code_runner import run_code
+    mode = payload.mode or "custom"
+    if mode not in ("custom", "samples"):
+        raise ApiError("Mode must be custom or samples.", 400, "invalid_mode")
+
+    from app.services.code_runner import run_code, run_sample_cases
+    if mode == "samples":
+        if payload.question_id is None:
+            raise ApiError("question_id is required for sample runs.", 400, "question_required")
+        question = db.session.get(AssessmentQuestion, payload.question_id)
+        if question is None or question.assessment_id != attempt.assessment_id:
+            raise ApiError("Question not found.", 404, "not_found")
+        return ok(run_sample_cases(language, code, question, fall_back_to_fields=True))
     result = run_code(language, code, stdin=stdin, timeout_seconds=5.0)
+    result["mode"] = "custom"
     return ok(result)
 
 
@@ -765,7 +852,11 @@ def submit_code(attempt_id: int, payload: SubmitCodePayload, user: User = Depend
         raise ApiError("Code is too large.", 400, "code_too_large")
 
     from app.services.code_runner import evaluate_test_cases
-    test_cases = question.test_cases.all()
+    # The model marks visible cases with is_sample; the evaluator expects is_hidden.
+    test_cases = [
+        {"input_data": tc.input_data or "", "expected_output": tc.expected_output, "is_hidden": not tc.is_sample}
+        for tc in sorted(question.test_cases, key=lambda t: (t.display_order, t.id))
+    ]
     eval_result = evaluate_test_cases(language, code, test_cases)
 
     submission = CodingSubmission.query.filter_by(attempt_id=attempt.id, question_id=question.id).first()
@@ -801,11 +892,7 @@ def integrity_event(attempt_id: int, payload: IntegrityPayload, user: User = Dep
     if attempt is None or attempt.student_id != user.id:
         raise ApiError("Attempt not found.", 404, "not_found")
     event = (payload.event or "unknown")[:80]
-    flags = list(attempt.integrity_flags or [])
-    flags.append({"event": event, "at": iso(now_utc())})
-    attempt.integrity_flags = flags
-    db.session.commit()
-    return ok({"recorded": True, "note": "Integrity signals require human review and never change scores automatically."})
+    return ok(record_integrity_event(attempt, event))
 
 
 @router.get("/attempts/{attempt_id}/result")
@@ -816,16 +903,20 @@ def attempt_result(attempt_id: int, user: User = Depends(require_roles("student"
     if attempt.status == "in_progress":
         raise ApiError("This attempt is not submitted yet.", 409, "in_progress")
 
+    # A terminated student is always told why, whatever the release policy says.
+    terminated = bool(attempt.terminated_reason)
     policy = attempt.assessment.show_results_after
-    if policy == "never":
-        raise ApiError("Results for this assessment are not released.", 403, "results_hidden")
-    if policy == "grading" and attempt.status != "graded":
-        raise ApiError("Results will be available after grading.", 403, "results_pending")
+    if not terminated:
+        if policy == "never":
+            raise ApiError("Results for this assessment are not released.", 403, "results_hidden")
+        if policy == "grading" and attempt.status != "graded":
+            raise ApiError("Results will be available after grading.", 403, "results_pending")
 
     detail = attempt_public(attempt, include_detail=True)
-    detail["show_correct_answers"] = bool(attempt.assessment.show_correct_answers)
+    show_correct = bool(attempt.assessment.show_correct_answers) and not terminated
+    detail["show_correct_answers"] = show_correct
     detail["review"] = []
-    if attempt.assessment.show_correct_answers:
+    if show_correct:
         for answer in attempt.answers:
             detail["review"].append(
                 {
@@ -1182,4 +1273,105 @@ def leaderboards(
             "me": next((r for r in rows if r["student_id"] == user.id), None),
             "my_ranks": my_ranks,
         }
+    )
+
+
+@router.get("/student/practice")
+def get_practice_overview(user: User = Depends(require_roles("student"))):
+    return ok(practice_overview(user.id))
+
+
+@router.get("/student/practice/domains/{domain_id}/questions")
+def get_practice_domain_questions(
+    domain_id: int,
+    difficulty: Optional[str] = Query(None),
+    status: Optional[str] = Query(None),
+    user: User = Depends(require_roles("student")),
+):
+    _require_domain(user, domain_id)
+    domain = db.session.get(Domain, domain_id)
+    if domain is None:
+        raise ApiError("Domain not found.", 404, "not_found")
+    return ok(domain_practice_questions(user.id, domain, difficulty=difficulty, status_filter=status))
+
+
+@router.get("/student/practice/questions/{question_id}")
+def get_practice_question(question_id: int, user: User = Depends(require_roles("student"))):
+    q = db.session.get(PracticeQuestion, question_id)
+    if q is None or q.status != "published":
+        raise ApiError("Practice question not found.", 404, "not_found")
+    _require_domain(user, q.domain_id)
+    sub = PracticeSubmission.query.filter_by(student_id=user.id, question_id=q.id).first()
+    return ok(
+        {
+            "question": practice_question_public(q, include_sample_cases=False),
+            "sample_cases": [
+                {
+                    "id": tc.id,
+                    "input_data": tc.input_data or "",
+                    "expected_output": tc.expected_output,
+                    "display_order": tc.display_order,
+                }
+                for tc in q.test_cases
+                if tc.is_sample
+            ],
+            "submission": practice_submission_public(sub),
+        }
+    )
+
+
+@router.post("/student/practice/questions/{question_id}/run", dependencies=[Depends(rate_limit("practice_run", 30, 60))])
+def run_practice_question(
+    question_id: int,
+    payload: RunCodePayload,
+    user: User = Depends(require_roles("student")),
+):
+    q = db.session.get(PracticeQuestion, question_id)
+    if q is None or q.status != "published":
+        raise ApiError("Practice question not found.", 404, "not_found")
+    _require_domain(user, q.domain_id)
+    mode = payload.mode or "custom"
+    if mode not in ("samples", "custom"):
+        raise ApiError("Mode must be 'samples' or 'custom'.", 400, "invalid_mode")
+    stdin = payload.stdin if payload.stdin else (payload.custom_input or "")
+    return ok(run_practice_code(user.id, q, payload.language, payload.code, stdin=stdin, mode=mode))
+
+
+@router.post("/student/practice/questions/{question_id}/submit", dependencies=[Depends(rate_limit("practice_submit", 20, 60))])
+def submit_practice_question(
+    question_id: int,
+    payload: PracticeSubmitPayload,
+    user: User = Depends(require_roles("student")),
+):
+    q = db.session.get(PracticeQuestion, question_id)
+    if q is None or q.status != "published":
+        raise ApiError("Practice question not found.", 404, "not_found")
+    _require_domain(user, q.domain_id)
+    return ok(submit_practice_code(user.id, q, payload.language, payload.code))
+
+
+@router.post("/student/compiler/run", dependencies=[Depends(rate_limit("compiler_run", 30, 60))])
+def run_standalone_compiler(
+    payload: FreeCompilerPayload,
+    user: User = Depends(require_roles("student")),
+):
+    return ok(run_free_compiler(payload.language, payload.code, stdin=payload.stdin or ""))
+
+
+@router.get("/student/results")
+def get_student_results(
+    domain_id: Optional[int] = Query(None),
+    status: Optional[str] = Query(None),
+    assessment_type: Optional[str] = Query(None),
+    user: User = Depends(require_roles("student")),
+):
+    if domain_id is not None:
+        _require_domain(user, domain_id)
+    return ok(
+        student_results(
+            user.id,
+            domain_id=domain_id,
+            status_filter=status,
+            assessment_type=assessment_type,
+        )
     )

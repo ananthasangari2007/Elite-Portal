@@ -5,9 +5,11 @@ import App from "./App";
 import { AuthProvider } from "./lib/auth";
 import { initTheme } from "./lib/theme";
 import { ToastProvider } from "./components/ui/Toast";
+import { applySettings, cachedSettings } from "./lib/preferences";
 import "./index.css";
 
 initTheme();
+applySettings(cachedSettings());
 
 ReactDOM.createRoot(document.getElementById("root")!).render(
   <React.StrictMode>

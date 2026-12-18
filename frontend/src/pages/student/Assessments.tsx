@@ -2,12 +2,12 @@ import { useEffect, useState } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import {
   AlertTriangle,
-  Camera,
   CalendarClock,
   CheckCircle2,
   ClipboardCheck,
   Clock,
   Maximize2,
+  Monitor,
   Play,
   RotateCcw,
   ShieldAlert,
@@ -28,8 +28,6 @@ export default function StudentAssessments() {
   const [instructions, setInstructions] = useState<any>(null);
   const [busy, setBusy] = useState(false);
   const [honorAccepted, setHonorAccepted] = useState(false);
-  const [cameraReady, setCameraReady] = useState(true);
-  const [screenReady, setScreenReady] = useState(true);
   const navigate = useNavigate();
   const { push } = useToast();
 
@@ -330,21 +328,26 @@ export default function StudentAssessments() {
 
                 <div className="grid gap-2.5 sm:grid-cols-2 text-xs">
                   <div className="flex items-center gap-2.5 rounded-lg bg-white p-2.5 border border-indigo-100">
-                    <Camera className="h-4 w-4 text-emerald-600" />
+                    <Monitor className="h-4 w-4 text-emerald-600" />
                     <div>
-                      <p className="font-medium text-slate-800">Webcam Monitor</p>
-                      <p className="text-[11px] text-slate-400">Monitoring & presence detection active</p>
+                      <p className="font-medium text-slate-800">Entire-screen share required</p>
+                      <p className="text-[11px] text-slate-400">Stopping it uses 1 of 3 warnings; the next stop after that ends the test</p>
                     </div>
                   </div>
 
                   <div className="flex items-center gap-2.5 rounded-lg bg-white p-2.5 border border-indigo-100">
                     <Maximize2 className="h-4 w-4 text-brand-600" />
                     <div>
-                      <p className="font-medium text-slate-800">Fullscreen Enforcement</p>
-                      <p className="text-[11px] text-slate-400">Exits will be recorded as integrity flags</p>
+                      <p className="font-medium text-slate-800">Fullscreen required</p>
+                      <p className="text-[11px] text-slate-400">Leaving fullscreen or switching tabs ends the test at once</p>
                     </div>
                   </div>
                 </div>
+
+                <p className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-[11px] text-rose-800">
+                  An ended test scores 0 and cannot be resumed. Screen share and fullscreen are required, so the test
+                  cannot be taken on a phone.
+                </p>
 
                 <div className="pt-2 border-t border-indigo-100">
                   <label className="flex items-start gap-2.5 cursor-pointer text-xs text-slate-700">
@@ -356,8 +359,8 @@ export default function StudentAssessments() {
                     />
                     <span>
                       <strong>Academic Honor Pledge:</strong> I confirm that I will complete this assessment
-                      independently without unauthorized external resources or aids. I acknowledge that window blurs,
-                      copy-paste attempts, and tab switching are monitored and recorded.
+                      independently without unauthorized external resources or aids. I understand the proctoring rules
+                      above and that breaking them ends my test with a score of 0.
                     </span>
                   </label>
                 </div>

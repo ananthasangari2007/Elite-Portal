@@ -1,5 +1,5 @@
-import { useState } from "react";
-import { ClipboardCheck, RotateCcw } from "lucide-react";
+import { Fragment, useState } from "react";
+import { ClipboardCheck, RotateCcw, ShieldAlert } from "lucide-react";
 import { api } from "../../lib/api";
 import { useApi } from "../../lib/hooks";
 import { formatDateTime, humanize } from "../../lib/format";
@@ -104,6 +104,8 @@ export default function AdminAssessments() {
         )}
       </Card>
 
+      <TerminatedAttempts />
+
       {reopen && (
         <ReopenModal
           assessment={reopen}
@@ -112,6 +114,89 @@ export default function AdminAssessments() {
         />
       )}
     </div>
+  );
+}
+
+function TerminatedAttempts() {
+  const [page, setPage] = useState(1);
+  const [open, setOpen] = useState<number | null>(null);
+  const { data, meta, loading, error, reload } = useApi<any[]>("/admin/proctoring/terminated", { page, per_page: 20 });
+
+  return (
+    <Card pad={false} className="mt-6">
+      <div className="border-b border-slate-100 px-5 py-4">
+        <h2 className="text-sm font-semibold text-slate-800">Terminated attempts</h2>
+        <p className="text-xs text-slate-500">Attempts ended by proctoring. Each scores 0.</p>
+      </div>
+      {loading ? (
+        <PageLoader />
+      ) : error ? (
+        <ErrorState message={error} onRetry={reload} />
+      ) : !data?.length ? (
+        <EmptyState icon={<ShieldAlert className="h-6 w-6" />} title="No terminated attempts" description="Attempts ended by proctoring will appear here." />
+      ) : (
+        <>
+          <div className="table-wrap">
+            <table className="table">
+              <thead>
+                <tr>
+                  <th>Student</th>
+                  <th>Assessment</th>
+                  <th>Reason</th>
+                  <th>Ended</th>
+                  <th>Warnings used</th>
+                  <th></th>
+                </tr>
+              </thead>
+              <tbody>
+                {data.map((t) => (
+                  <Fragment key={t.attempt_id}>
+                    <tr>
+                      <td>
+                        <div className="font-medium text-slate-800">{t.student.name}</div>
+                        <div className="text-xs text-slate-500">{t.student.email}</div>
+                      </td>
+                      <td className="text-slate-700">{t.assessment.title}</td>
+                      <td className="text-slate-700">{t.reason}</td>
+                      <td className="whitespace-nowrap text-xs text-slate-500">{t.ended_at ? formatDateTime(t.ended_at) : "—"}</td>
+                      <td className="text-slate-700">{t.warnings_used}</td>
+                      <td className="text-right">
+                        <button
+                          className="btn-secondary !px-3 !py-1.5"
+                          aria-expanded={open === t.attempt_id}
+                          onClick={() => setOpen(open === t.attempt_id ? null : t.attempt_id)}
+                        >
+                          {open === t.attempt_id ? "Hide log" : "Event log"}
+                        </button>
+                      </td>
+                    </tr>
+                    {open === t.attempt_id && (
+                      <tr>
+                        <td colSpan={6} className="bg-slate-50">
+                          {t.events.length ? (
+                            <ol className="space-y-1 text-xs text-slate-700">
+                              {t.events.map((e: any, i: number) => (
+                                <li key={i} className="flex gap-3">
+                                  <span className="whitespace-nowrap font-mono text-slate-500">{e.at ? formatDateTime(e.at) : "—"}</span>
+                                  <span>{humanize(e.event || "")}</span>
+                                </li>
+                              ))}
+                            </ol>
+                          ) : (
+                            <p className="text-xs text-slate-500">No events recorded.</p>
+                          )}
+                        </td>
+                      </tr>
+                    )}
+                  </Fragment>
+                ))}
+              </tbody>
+            </table>
+          </div>
+          <Pagination page={meta?.page || 1} pages={meta?.pages || 1} total={meta?.total} onPage={setPage} />
+        </>
+      )}
+    </Card>
   );
 }
 
