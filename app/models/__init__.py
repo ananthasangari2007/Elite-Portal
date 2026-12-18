@@ -4,7 +4,7 @@ All models are imported here for SQLAlchemy discovery and Flask-Migrate.
 """
 
 # Legacy models (retained for backward compatibility)
-from app.models.user import User, PasswordResetToken
+from app.models.user import User, PasswordResetToken, StudentEmailAuthorization
 from app.models.task import Task
 from app.models.point_transaction import PointTransaction
 from app.models.point_rule import PointRule
@@ -47,7 +47,7 @@ from app.models.platform import (
 )
 
 __all__ = [
-    "User", "PasswordResetToken",
+    "User", "PasswordResetToken", "StudentEmailAuthorization",
     "Task", "PointTransaction", "PointRule", "Submission",
     "SupportMessage", "EliteSprintBid", "EliteSprintSession",
     "Domain", "DomainAssignment", "StudentDomainEnrollment",

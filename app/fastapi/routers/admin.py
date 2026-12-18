@@ -34,10 +34,12 @@ from app.models import (
     LearningDay,
     LearningMaterial,
     StudentDomainEnrollment,
+    StudentEmailAuthorization,
     SystemSetting,
     User,
 )
 from app.services.portal import admin_dashboard, audit, domain_ids_for, notify, now_utc
+from app.services.student_authorization import get_student_email_authorization
 
 router = APIRouter(prefix="/api/v1", tags=["admin"])
 
@@ -161,6 +163,8 @@ async def create_user(
     user.set_password(password)
     db.session.add(user)
     db.session.flush()
+    if role == "student" and get_student_email_authorization(email) is None:
+        db.session.add(StudentEmailAuthorization(email=email, is_active=True, created_by=current_user.id))
     _assign_domains(user, data.get("domain_ids") or [], assignment_type="coordinator" if role == "coordinator" else "faculty", actor_id=current_user.id)
     audit(current_user.id, "user.create", target_type="User", target_id=user.id, new_value={"role": role, "email": email})
     db.session.commit()

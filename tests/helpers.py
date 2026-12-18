@@ -1,6 +1,6 @@
 """Shared helpers for API tests."""
 from app.database import db
-from app.models import Domain, DomainAssignment, User
+from app.models import Domain, DomainAssignment, StudentEmailAuthorization, User
 
 PASSWORD = "Secret@1234"
 
@@ -22,12 +22,29 @@ def domain(code):
     return Domain.query.filter_by(code=code).first()
 
 
+def authorize_email(email, is_active=True, created_by=None):
+    norm = email.strip().lower()
+    row = StudentEmailAuthorization.query.filter_by(email=norm).first()
+    if row is None:
+        row = StudentEmailAuthorization(email=norm, is_active=is_active, created_by=created_by)
+        db.session.add(row)
+    else:
+        row.is_active = is_active
+    db.session.commit()
+    return row
+
+
 def make_user(email, role, **fields):
+    authorize = fields.pop("authorize_email", True)
     fields.setdefault("approval_status", "approved")
     fields.setdefault("profile_completed", True)
     user = User(name=fields.pop("name", email.split("@")[0]), email=email, role=role, **fields)
     user.set_password(PASSWORD)
     db.session.add(user)
+    if role == "student" and authorize:
+        norm = email.strip().lower()
+        if StudentEmailAuthorization.query.filter_by(email=norm).first() is None:
+            db.session.add(StudentEmailAuthorization(email=norm, is_active=True))
     db.session.commit()
     user_id = user.id
     db.session.remove()

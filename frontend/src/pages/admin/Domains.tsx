@@ -1,5 +1,23 @@
 import { useState } from "react";
-import { BookOpen, CalendarClock, Pencil, Plus, Power, Users } from "lucide-react";
+import {
+  BookOpen,
+  Brain,
+  CalendarClock,
+  Cloud,
+  Code2,
+  Cpu,
+  Database,
+  Globe,
+  Layers,
+  Lock,
+  Pencil,
+  Plus,
+  Power,
+  Shield,
+  Sparkles,
+  Users,
+  Zap,
+} from "lucide-react";
 import { api } from "../../lib/api";
 import { useApi } from "../../lib/hooks";
 import { formatDate } from "../../lib/format";
@@ -7,6 +25,21 @@ import { Badge, Card, EmptyState, ErrorState, Field, Modal, PageHeader, PageLoad
 import { useToast } from "../../components/ui/Toast";
 
 const ICONS = ["book", "code", "cpu", "database", "globe", "shield", "sparkles", "brain", "cloud", "lock"];
+
+const ICON_MAP: Record<string, any> = {
+  book: BookOpen,
+  code: Code2,
+  cpu: Cpu,
+  database: Database,
+  globe: Globe,
+  shield: Shield,
+  sparkles: Sparkles,
+  brain: Brain,
+  cloud: Cloud,
+  lock: Lock,
+  layers: Layers,
+  zap: Zap,
+};
 
 export default function AdminDomains() {
   const { data, loading, error, reload } = useApi<any[]>("/admin/domains");
@@ -43,59 +76,80 @@ export default function AdminDomains() {
       ) : !data?.length ? (
         <Card><EmptyState icon={<BookOpen className="h-6 w-6" />} title="No domains yet" description="Create your first learning domain." /></Card>
       ) : (
-        <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
-          {data.map((d) => (
-            <Card key={d.id} className="flex flex-col">
-              <div className="flex items-start justify-between gap-3">
-                <div className="flex items-center gap-3">
-                  <div className="flex h-11 w-11 items-center justify-center rounded-xl text-white" style={{ backgroundColor: d.color || "#4f46e5" }}>
-                    <BookOpen className="h-5 w-5" />
+        <div className="grid gap-5 md:grid-cols-2">
+          {data.map((d) => {
+            const DomainIcon = ICON_MAP[d.icon] || BookOpen;
+            return (
+              <Card key={d.id} pad={false} className="h-full">
+                <div className="flex h-full flex-col p-6">
+                  <div className="flex items-start justify-between gap-4">
+                    <div className="flex min-w-0 items-center gap-3.5">
+                      <div
+                        className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl text-white shadow-sm"
+                        style={{ backgroundColor: d.color || "#4f46e5" }}
+                      >
+                        <DomainIcon className="h-5 w-5" />
+                      </div>
+                      <div className="min-w-0">
+                        <h3 className="truncate text-base font-semibold text-slate-900">{d.name}</h3>
+                        <p className="mt-0.5 font-mono text-xs font-medium tracking-wide text-slate-400">{d.code}</p>
+                      </div>
+                    </div>
+                    <div className="flex shrink-0 items-center gap-1.5">
+                      {d.is_compulsory ? <Badge tone="violet">Compulsory</Badge> : <Badge tone="slate">Optional</Badge>}
+                      {d.is_active ? <Badge tone="green">Active</Badge> : <Badge tone="red">Archived</Badge>}
+                    </div>
                   </div>
-                  <div>
-                    <p className="font-semibold text-slate-800">{d.name}</p>
-                    <p className="text-xs text-slate-400">{d.code}</p>
+
+                  <p className="mt-3.5 min-h-[2.5rem] line-clamp-2 text-sm leading-relaxed text-slate-500">
+                    {d.description || "No description provided."}
+                  </p>
+
+                  <div className="mt-4 grid grid-cols-3 gap-3 text-center">
+                    <div className="rounded-xl border border-slate-100 bg-slate-50/80 px-2 py-2.5">
+                      <p className="text-lg font-semibold text-slate-800">{d.student_count ?? 0}</p>
+                      <p className="text-[11px] font-medium text-slate-400">Students</p>
+                    </div>
+                    <div className="rounded-xl border border-slate-100 bg-slate-50/80 px-2 py-2.5">
+                      <p className="text-lg font-semibold text-slate-800">{d.published_days ?? 0}</p>
+                      <p className="text-[11px] font-medium text-slate-400">Days</p>
+                    </div>
+                    <div className="rounded-xl border border-slate-100 bg-slate-50/80 px-2 py-2.5">
+                      <p className="text-lg font-semibold text-slate-800">{d.assessment_count ?? 0}</p>
+                      <p className="text-[11px] font-medium text-slate-400">Assessments</p>
+                    </div>
+                  </div>
+
+                  <div className="mt-auto pt-4">
+                    <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-100 pt-4">
+                      <div className="flex flex-wrap items-center gap-3 text-xs text-slate-500">
+                        <span className="inline-flex items-center gap-1.5">
+                          <Users className="h-3.5 w-3.5 text-slate-400" /> Limit {d.enrollment_limit ?? "∞"}
+                        </span>
+                        {d.domain_change_allowed_until && (
+                          <span className="inline-flex items-center gap-1.5">
+                            <CalendarClock className="h-3.5 w-3.5 text-slate-400" /> Changes until {formatDate(d.domain_change_allowed_until)}
+                          </span>
+                        )}
+                      </div>
+
+                      <div className="flex items-center gap-2">
+                        <button className="btn-secondary !px-3 !py-1.5 text-xs" onClick={() => setEditDomain(d)}>
+                          <Pencil className="h-3.5 w-3.5" /> Edit
+                        </button>
+                        <button
+                          className={d.is_active ? "btn-secondary !px-3 !py-1.5 text-xs" : "btn-primary !px-3 !py-1.5 text-xs"}
+                          onClick={() => toggleActive(d)}
+                        >
+                          <Power className="h-3.5 w-3.5" /> {d.is_active ? "Archive" : "Activate"}
+                        </button>
+                      </div>
+                    </div>
                   </div>
                 </div>
-                <div className="flex flex-col items-end gap-1">
-                  {d.is_compulsory ? <Badge tone="violet">Compulsory</Badge> : <Badge tone="slate">Optional</Badge>}
-                  {d.is_active ? <Badge tone="green">Active</Badge> : <Badge tone="red">Archived</Badge>}
-                </div>
-              </div>
-
-              <p className="mt-3 line-clamp-2 text-sm text-slate-500">{d.description || "No description provided."}</p>
-
-              <div className="mt-4 grid grid-cols-3 gap-2 text-center">
-                <div className="rounded-xl bg-slate-50 py-2">
-                  <p className="text-lg font-semibold text-slate-800">{d.student_count ?? 0}</p>
-                  <p className="text-[11px] text-slate-400">Students</p>
-                </div>
-                <div className="rounded-xl bg-slate-50 py-2">
-                  <p className="text-lg font-semibold text-slate-800">{d.published_days ?? 0}</p>
-                  <p className="text-[11px] text-slate-400">Days</p>
-                </div>
-                <div className="rounded-xl bg-slate-50 py-2">
-                  <p className="text-lg font-semibold text-slate-800">{d.assessment_count ?? 0}</p>
-                  <p className="text-[11px] text-slate-400">Assessments</p>
-                </div>
-              </div>
-
-              <div className="mt-3 flex flex-wrap gap-3 text-xs text-slate-400">
-                <span className="inline-flex items-center gap-1"><Users className="h-3.5 w-3.5" /> Limit {d.enrollment_limit ?? "∞"}</span>
-                {d.domain_change_allowed_until && (
-                  <span className="inline-flex items-center gap-1"><CalendarClock className="h-3.5 w-3.5" /> Changes until {formatDate(d.domain_change_allowed_until)}</span>
-                )}
-              </div>
-
-              <div className="mt-auto flex justify-end gap-2 pt-4">
-                <button className="btn-secondary !px-3 !py-1.5" onClick={() => setEditDomain(d)}>
-                  <Pencil className="h-4 w-4" /> Edit
-                </button>
-                <button className={d.is_active ? "btn-secondary !px-3 !py-1.5" : "btn-primary !px-3 !py-1.5"} onClick={() => toggleActive(d)}>
-                  <Power className="h-4 w-4" /> {d.is_active ? "Archive" : "Activate"}
-                </button>
-              </div>
-            </Card>
-          ))}
+              </Card>
+            );
+          })}
         </div>
       )}
 
