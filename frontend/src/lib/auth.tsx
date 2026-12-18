@@ -33,6 +33,7 @@ export type User = {
   handle?: string | null;
   headline?: string | null;
   profile_completed?: boolean;
+  domain_selection_completed?: boolean;
   approval_status?: string;
   is_active?: boolean;
 };

@@ -5,10 +5,11 @@ from sqlalchemy import func
 
 from app import db
 from app.models import Submission, Task, User
+from app.services.portal import business_date
 
 
 def current_submission_date():
-    return datetime.utcnow().date()
+    return business_date()
 
 
 def can_submit_task_on_date(student_id, task_id, target_date=None):

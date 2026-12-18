@@ -1,5 +1,5 @@
 import { useMemo, useState } from "react";
-import { Link } from "react-router-dom";
+import { Link, useOutletContext } from "react-router-dom";
 import {
   AlertTriangle,
   ArrowRight,
@@ -21,7 +21,7 @@ import {
 import clsx from "clsx";
 import { useAuth } from "../../lib/auth";
 import { useApi } from "../../lib/hooks";
-import { formatDate, formatDateTime, formatDuration, formatPoints, humanize, relativeTime } from "../../lib/format";
+import { formatDate, formatDateTime, formatDuration, formatPoints, getIstGreeting, humanize, relativeTime } from "../../lib/format";
 import { Avatar, Badge, Card, EmptyState, ErrorState, PageLoader, ProgressBar } from "../../components/ui";
 
 interface NextDayInfo {
@@ -131,13 +131,6 @@ interface NotificationItem {
   created_at: string | null;
 }
 
-function timeGreeting(): string {
-  const hour = new Date().getHours();
-  if (hour < 12) return "Good morning";
-  if (hour < 17) return "Good afternoon";
-  return "Good evening";
-}
-
 function safeHexColor(color: string | null | undefined): string | undefined {
   if (!color) return undefined;
   return /^#[0-9a-fA-F]{3,8}$/.test(color) ? color : undefined;
@@ -145,6 +138,7 @@ function safeHexColor(color: string | null | undefined): string | undefined {
 
 export default function StudentDashboard() {
   const { user } = useAuth();
+  const outletCtx = useOutletContext<{ istNow?: Date } | undefined>();
   const { data, loading, error, reload } = useApi<StudentDashboardData>("/student/dashboard");
   const {
     data: announcements,
@@ -176,8 +170,9 @@ export default function StudentDashboard() {
     );
   }
 
-  const firstName = user?.name?.split(" ")[0] || "Student";
+  const fullName = user?.name?.trim() || "Student";
   const identityBits = [user?.register_number, user?.department].filter(Boolean);
+  const greetingText = getIstGreeting(outletCtx?.istNow ?? new Date());
   const featured = data.continue_learning;
   const otherDomains = featured
     ? data.progress.filter((d) => d.domain_id !== featured.domain_id)
@@ -212,100 +207,117 @@ export default function StudentDashboard() {
   return (
     <div className="space-y-6">
       {/* Greeting Hero + Weekly Streak Strip */}
-      <section className="overflow-hidden rounded-2xl bg-gradient-to-br from-slate-900 via-brand-900 to-indigo-950 text-white shadow-soft">
-        <div className="grid gap-5 p-4 sm:gap-6 sm:p-6 lg:grid-cols-12 lg:items-center lg:p-7">
+      <section className="overflow-hidden rounded-2xl student-hero">
+        <div className="grid gap-5 p-5 sm:p-6 lg:grid-cols-12 lg:items-center lg:gap-6">
           <div className="min-w-0 space-y-4 lg:col-span-8">
-            <div className="flex items-center justify-between gap-3">
-              <div className="flex min-w-0 items-center gap-2.5 text-sm text-indigo-100/90">
-                <Avatar name={user?.name} src={user?.avatar_url} size={28} />
-                <p className="truncate">
-                  {timeGreeting()}, <span className="font-semibold text-white">{firstName}</span>
+            <div className="flex items-start justify-between gap-3">
+              <div className="flex min-w-0 flex-1 items-start gap-3">
+                <div className="mt-1 shrink-0">
+                  <Avatar name={user?.name} src={user?.avatar_url} size={38} />
+                </div>
+                <div className="min-w-0 flex-1">
+                  <h1
+                    className="break-words font-normal not-italic leading-[1.2] tracking-[-0.01em] text-white"
+                    style={{
+                      fontFamily: "Georgia, serif",
+                      fontSize: "clamp(1.375rem, 1.95vw, 1.95rem)",
+                      fontWeight: 400,
+                      fontStyle: "normal",
+                    }}
+                  >
+                    {greetingText}, {fullName}
+                  </h1>
                   {identityBits.length > 0 && (
-                    <span className="text-indigo-200/80"> · {identityBits.join(" · ")}</span>
+                    <p className="mt-1.5 truncate text-xs font-medium text-white/80">
+                      {identityBits.join(" · ")}
+                    </p>
                   )}
-                </p>
+                </div>
               </div>
+
               <button
                 type="button"
                 onClick={reload}
                 aria-label="Refresh dashboard"
                 title="Refresh dashboard"
-                className="shrink-0 rounded-lg p-1.5 text-indigo-200 transition hover:bg-white/10 hover:text-white"
+                className="mt-1 shrink-0 rounded-lg p-1.5 text-indigo-100/75 transition hover:bg-white/10 hover:text-white"
               >
                 <RefreshCw className="h-4 w-4" />
               </button>
             </div>
 
-            <div className="flex items-start gap-3 sm:gap-4">
-              <div
-                className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-brand-500 text-sm font-bold text-white shadow-sm ring-1 ring-white/20 sm:h-12 sm:w-12"
-                style={safeHexColor(featured?.color) ? { backgroundColor: safeHexColor(featured?.color) } : undefined}
-              >
-                {featured ? featured.code.slice(0, 3) : <BookOpen className="h-5 w-5" />}
-              </div>
-              <div className="min-w-0 flex-1">
-                <h1 className="break-words text-lg font-bold tracking-tight text-white sm:text-2xl">
-                  {featured?.next_day
-                    ? `Keep going with ${featured.name}`
-                    : featured
-                      ? `All caught up in ${featured.name}`
-                      : "Start your Elite learning journey"}
-                </h1>
-                <p className="mt-1 break-words text-sm text-indigo-100/80">
-                  {featured?.next_day
-                    ? `Next up: Day ${featured.next_day.day_number} - ${featured.next_day.title}`
-                    : featured
-                      ? `${featured.completed_days} of ${featured.published_days} published days completed`
-                      : "Select your domains to unlock learning days, daily tasks, and assessments."}
-                </p>
-              </div>
-            </div>
-
-            {featured && segmentTotal > 0 && (
-              <div className="flex flex-wrap items-center gap-3">
-                <div className="flex min-w-0 flex-1 items-center gap-1.5 max-w-xs" aria-label="Learning day progress">
-                  {Array.from({ length: segmentTotal }).map((_, idx) => {
-                    const done = idx < segmentDone;
-                    const current = idx === segmentDone && featured.completed_days < featured.published_days;
-                    return (
-                      <span
-                        key={idx}
-                        className={clsx(
-                          "h-1.5 flex-1 rounded-full transition",
-                          done && "bg-emerald-400",
-                          current && "bg-amber-300",
-                          !done && !current && "bg-white/20"
-                        )}
-                      />
-                    );
-                  })}
+            <div className="space-y-3 pt-0.5">
+              <div className="flex items-center gap-3 sm:gap-3.5">
+                <div
+                  className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-brand-500 text-xs font-bold text-white shadow-sm ring-1 ring-white/20 sm:h-11 sm:w-11 sm:text-sm"
+                  style={safeHexColor(featured?.color) ? { backgroundColor: safeHexColor(featured?.color) } : undefined}
+                >
+                  {featured ? featured.code.slice(0, 3) : <BookOpen className="h-5 w-5" />}
                 </div>
-                <span className="text-xs font-medium text-indigo-100/90">
-                  {featured.completed_days} of {featured.published_days} days ({featured.percent}%)
-                </span>
+                <div className="min-w-0 flex-1">
+                  <h2 className="break-words text-base font-semibold tracking-tight text-white/95 sm:text-lg lg:text-[22px] lg:leading-snug">
+                    {featured?.next_day
+                      ? `Keep going with ${featured.name}`
+                      : featured
+                        ? `All caught up in ${featured.name}`
+                        : "Start your Elite learning journey"}
+                  </h2>
+                  <p className="mt-0.5 break-words text-xs text-indigo-100/80 sm:text-sm">
+                    {featured?.next_day
+                      ? `Next up: Day ${featured.next_day.day_number} - ${featured.next_day.title}`
+                      : featured
+                        ? `${featured.completed_days} of ${featured.published_days} published days completed`
+                        : "Select your domains to unlock learning days, daily tasks, and assessments."}
+                  </p>
+                </div>
               </div>
-            )}
 
-            <div className="flex flex-wrap items-center gap-2.5 pt-1 sm:gap-3">
-              <Link
-                to={primaryHref}
-                className="inline-flex items-center gap-2 rounded-xl bg-amber-400 px-4 py-2.5 text-sm font-semibold text-slate-950 shadow-sm transition hover:bg-amber-300"
-              >
-                {primaryLabel}
-                <ArrowRight className="h-4 w-4" />
-              </Link>
-              <Link
-                to="/student/tasks"
-                className="inline-flex items-center gap-2 rounded-xl border border-white/20 bg-white/10 px-4 py-2.5 text-sm font-medium text-white transition hover:bg-white/20"
-              >
-                <Target className="h-4 w-4" />
-                Daily Elite Task
-              </Link>
+              {featured && segmentTotal > 0 && (
+                <div className="flex flex-wrap items-center gap-3">
+                  <div className="flex min-w-0 flex-1 items-center gap-1.5 max-w-xs" aria-label="Learning day progress">
+                    {Array.from({ length: segmentTotal }).map((_, idx) => {
+                      const done = idx < segmentDone;
+                      const current = idx === segmentDone && featured.completed_days < featured.published_days;
+                      return (
+                        <span
+                          key={idx}
+                          className={clsx(
+                            "h-1.5 flex-1 rounded-full transition",
+                            done && "bg-emerald-400",
+                            current && "bg-amber-300",
+                            !done && !current && "bg-white/20"
+                          )}
+                        />
+                      );
+                    })}
+                  </div>
+                  <span className="text-xs font-medium text-indigo-100/90">
+                    {featured.completed_days} of {featured.published_days} days ({featured.percent}%)
+                  </span>
+                </div>
+              )}
+
+              <div className="flex flex-wrap items-center gap-2.5 pt-0.5 sm:gap-3">
+                <Link
+                  to={primaryHref}
+                  className="inline-flex items-center gap-2 rounded-xl bg-amber-400 px-4 py-2.5 text-sm font-semibold text-slate-950 shadow-sm transition hover:bg-amber-300"
+                >
+                  {primaryLabel}
+                  <ArrowRight className="h-4 w-4" />
+                </Link>
+                <Link
+                  to="/student/tasks"
+                  className="inline-flex items-center gap-2 rounded-xl border border-white/20 bg-white/10 px-4 py-2.5 text-sm font-medium text-white transition hover:bg-white/20"
+                >
+                  <Target className="h-4 w-4" />
+                  Daily Elite Task
+                </Link>
+              </div>
             </div>
           </div>
 
           {/* Weekly Streak Strip */}
-          <div className="min-w-0 rounded-xl border border-white/15 bg-white/5 p-3.5 sm:p-4 lg:col-span-4">
+          <div className="min-w-0 rounded-xl border border-white/20 bg-white/10 p-3.5 sm:p-4 lg:col-span-4">
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-2">
                 <Flame className={clsx("h-5 w-5", data.current_streak > 0 ? "text-amber-400" : "text-indigo-200/70")} />
@@ -341,7 +353,7 @@ export default function StudentDashboard() {
                         day.pending && "border-amber-300 bg-amber-400/20 text-amber-200",
                         !day.active && !day.pending && day.is_today && "border-white/70 bg-white/10 text-white",
                         !day.active && !day.pending && !day.is_today && "border-white/15 bg-white/5 text-indigo-200/40 hover:border-white/40",
-                        isSelected && "ring-2 ring-amber-300 ring-offset-2 ring-offset-slate-900"
+                        isSelected && "ring-2 ring-amber-300 ring-offset-2 ring-offset-brand-600"
                       )}
                     >
                       {day.active ? (
@@ -356,7 +368,7 @@ export default function StudentDashboard() {
             </div>
 
             {selectedStreakDay && (
-              <div className="mt-4 rounded-lg border border-white/10 bg-slate-950/30 p-2.5 text-xs">
+              <div className="mt-4 rounded-lg border border-white/15 bg-brand-900/35 p-2.5 text-xs">
                 <div className="flex items-center justify-between gap-2">
                   <span className="font-medium text-white">
                     {selectedStreakDay.is_today ? "Today" : selectedStreakDay.label} · {selectedStreakDay.date}

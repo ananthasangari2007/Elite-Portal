@@ -2,7 +2,7 @@ import { useState } from "react";
 import { Megaphone, Pencil, Plus } from "lucide-react";
 import { api } from "../../lib/api";
 import { useApi } from "../../lib/hooks";
-import { formatDateTime, humanize } from "../../lib/format";
+import { formatDateTime, fromIstInput, humanize, toIstInput } from "../../lib/format";
 import { Badge, Card, EmptyState, ErrorState, Field, Modal, PageHeader, Pagination, PageLoader, Spinner, StatusBadge } from "../../components/ui";
 import { useToast } from "../../components/ui/Toast";
 
@@ -112,14 +112,6 @@ export default function AdminAnnouncements() {
   );
 }
 
-function toLocalInput(value?: string | null): string {
-  if (!value) return "";
-  const d = new Date(value);
-  if (Number.isNaN(d.getTime())) return "";
-  const pad = (n: number) => String(n).padStart(2, "0");
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
-}
-
 function AnnouncementForm({ row, onClose, onSaved }: { row?: any; onClose: () => void; onSaved: () => void }) {
   const editing = !!row;
   const { data: domains } = useApi<any[]>("/domains");
@@ -131,8 +123,8 @@ function AnnouncementForm({ row, onClose, onSaved }: { row?: any; onClose: () =>
     category: row?.category || "general",
     target_domain_id: row?.target_domain_id ?? "",
     status: row?.status || "draft",
-    publish_at: toLocalInput(row?.publish_at),
-    expires_at: toLocalInput(row?.expires_at),
+    publish_at: toIstInput(row?.publish_at),
+    expires_at: toIstInput(row?.expires_at),
   });
   const [busy, setBusy] = useState(false);
 
@@ -150,8 +142,8 @@ function AnnouncementForm({ row, onClose, onSaved }: { row?: any; onClose: () =>
         target_audience: form.target_audience,
         target_domain_id: form.target_domain_id === "" ? null : Number(form.target_domain_id),
         status: form.status,
-        publish_at: form.publish_at ? new Date(form.publish_at).toISOString() : null,
-        expires_at: form.expires_at ? new Date(form.expires_at).toISOString() : null,
+        publish_at: fromIstInput(form.publish_at),
+        expires_at: fromIstInput(form.expires_at),
       };
       if (editing) await api.patch(`/admin/announcements/${row.id}`, payload);
       else await api.post("/admin/announcements", payload);

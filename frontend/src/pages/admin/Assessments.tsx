@@ -2,7 +2,7 @@ import { Fragment, useState } from "react";
 import { ClipboardCheck, RotateCcw, ShieldAlert } from "lucide-react";
 import { api } from "../../lib/api";
 import { useApi } from "../../lib/hooks";
-import { formatDateTime, humanize } from "../../lib/format";
+import { formatDateTime, fromIstInput, humanize } from "../../lib/format";
 import { Badge, Card, EmptyState, ErrorState, Field, Modal, PageHeader, Pagination, PageLoader, Spinner, StatusBadge } from "../../components/ui";
 import { useToast } from "../../components/ui/Toast";
 
@@ -209,7 +209,7 @@ function ReopenModal({ assessment, onClose, onSaved }: { assessment: any; onClos
     setBusy(true);
     try {
       await api.post(`/admin/assessments/${assessment.id}/reopen`, {
-        scheduled_end: scheduledEnd ? new Date(scheduledEnd).toISOString() : null,
+        scheduled_end: fromIstInput(scheduledEnd),
       });
       push("Assessment reopened.", "success");
       onSaved();

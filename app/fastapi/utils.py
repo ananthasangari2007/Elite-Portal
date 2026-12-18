@@ -148,6 +148,7 @@ def user_public(user) -> dict:
         "leetcode_url": user.leetcode_url,
         "preferred_domain": user.preferred_domain,
         "profile_completed": user.profile_completed,
+        "domain_selection_completed": bool(getattr(user, "domain_selection_completed", False)),
         "approval_status": user.approval_status,
         "is_active_account": user.is_active_account,
         "last_login": iso(user.last_login),

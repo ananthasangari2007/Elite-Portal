@@ -15,7 +15,13 @@ from app.fastapi.auth import ApiError
 from app.fastapi.utils import iso
 from app.models.assessment import Assessment, AssessmentAttempt
 from app.models.slot import ExamSlot, SlotBooking
-from app.services.portal import can_manage_domain, enrolled_domain_ids, now_utc
+from app.services.portal import (
+    can_manage_domain,
+    enrolled_domain_ids,
+    ist_day_bounds_utc,
+    now_utc,
+    to_local,
+)
 
 MAX_CAPACITY = 500
 
@@ -115,7 +121,9 @@ def open_slots(student_id: int, domain_id: int | None = None, day: datetime | No
     if domain_id:
         query = query.filter(ExamSlot.domain_id == domain_id)
     if day:
-        query = query.filter(func.date(ExamSlot.starts_at) == day.date().isoformat())
+        ist_day = to_local(day).date() if (day.hour or day.minute or day.second) else day.date()
+        start_utc, end_utc = ist_day_bounds_utc(ist_day)
+        query = query.filter(ExamSlot.starts_at >= start_utc, ExamSlot.starts_at < end_utc)
     slots = query.order_by(ExamSlot.starts_at.asc()).limit(200).all()
 
     mine = {

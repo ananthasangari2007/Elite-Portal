@@ -78,13 +78,13 @@ function Heatmap({ activity }: { activity: Insights["activity"] }) {
   // Weeks are columns starting Monday so the grid lines up with the weekly goal.
   const weeks = useMemo(() => {
     const counts = new Map(activity.days.map((d) => [d.date, d.count]));
-    const end = new Date(`${activity.until}T00:00:00`);
-    const start = new Date(`${activity.since}T00:00:00`);
-    start.setDate(start.getDate() - ((start.getDay() + 6) % 7));
+    const end = new Date(`${activity.until}T00:00:00Z`);
+    const start = new Date(`${activity.since}T00:00:00Z`);
+    start.setUTCDate(start.getUTCDate() - ((start.getUTCDay() + 6) % 7));
     const cols: { date: string; count: number; inRange: boolean }[][] = [];
-    for (const d = new Date(start); d <= end; d.setDate(d.getDate() + 1)) {
-      const iso = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
-      if ((d.getDay() + 6) % 7 === 0) cols.push([]);
+    for (const d = new Date(start); d <= end; d.setUTCDate(d.getUTCDate() + 1)) {
+      const iso = d.toISOString().slice(0, 10);
+      if ((d.getUTCDay() + 6) % 7 === 0) cols.push([]);
       cols[cols.length - 1].push({ date: iso, count: counts.get(iso) ?? 0, inRange: iso >= activity.since });
     }
     return cols;
@@ -235,7 +235,7 @@ export default function StudentInsights() {
                   <XAxis dataKey="n" tick={{ fontSize: 12 }} />
                   <YAxis domain={[0, 100]} tick={{ fontSize: 12 }} width={32} />
                   <Tooltip formatter={(v) => `${v}%`} labelFormatter={(_, p) => p?.[0]?.payload?.title ?? ""} />
-                  <Line type="monotone" dataKey="percent" stroke="#4f46e5" strokeWidth={2} dot />
+                  <Line type="monotone" dataKey="percent" stroke="#5045E6" strokeWidth={2} dot />
                 </LineChart>
               </ResponsiveContainer>
             </div>

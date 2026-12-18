@@ -4,7 +4,7 @@ import { api } from "../../lib/api";
 import { useApi } from "../../lib/hooks";
 import { Card, EmptyState, Field, Modal, PageHeader, PageLoader, StatusBadge } from "../../components/ui";
 import { useToast } from "../../components/ui/Toast";
-import { formatDateTime, humanize } from "../../lib/format";
+import { formatDateTime, fromIstInput, humanize } from "../../lib/format";
 
 export const ALL_COMPILER_LANGUAGES = [
   { id: "cpp", label: "C++ (G++)" },
@@ -180,8 +180,8 @@ export default function AssessmentBuilder() {
         show_correct_answers: form.show_correct_answers,
         instructions: form.instructions,
         status: form.mode === "scheduled" && form.scheduled_start ? "scheduled" : "published",
-        scheduled_start: form.scheduled_start ? new Date(form.scheduled_start).toISOString() : null,
-        scheduled_end: form.scheduled_end ? new Date(form.scheduled_end).toISOString() : null,
+        scheduled_start: fromIstInput(form.scheduled_start),
+        scheduled_end: fromIstInput(form.scheduled_end),
         questions: questions.map((q) => ({
           question_type: q.question_type,
           question_text: q.question_text,

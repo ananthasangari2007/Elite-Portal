@@ -77,6 +77,16 @@ def business_date(dt: datetime | None = None) -> date:
     return dt.astimezone(institution_tz()).date()
 
 
+def ist_day_bounds_utc(day: date) -> tuple[datetime, datetime]:
+    """Return naive-UTC [start, end) bounds for an Asia/Kolkata calendar day."""
+    start_local = datetime.combine(day, datetime.min.time()).replace(tzinfo=institution_tz())
+    end_local = start_local + timedelta(days=1)
+    return (
+        start_local.astimezone(UTC).replace(tzinfo=None),
+        end_local.astimezone(UTC).replace(tzinfo=None),
+    )
+
+
 # ── Point ledger ──────────────────────────────────────────────────────────
 def points_total(student_id: int) -> int:
     total = (
@@ -1093,10 +1103,7 @@ def admin_dashboard() -> dict:
     activity = []
     for offset in range(13, -1, -1):
         day = business_date() - timedelta(days=offset)
-        start_local = datetime.combine(day, datetime.min.time()).replace(tzinfo=institution_tz())
-        end_local = start_local + timedelta(days=1)
-        start = start_local.astimezone(UTC).replace(tzinfo=None)
-        end = end_local.astimezone(UTC).replace(tzinfo=None)
+        start, end = ist_day_bounds_utc(day)
         activity.append(
             {
                 "date": day.isoformat(),

@@ -144,7 +144,7 @@ export default function PracticeDomain() {
             <span className="inline-flex items-center gap-1.5 rounded-full border border-slate-200 bg-white px-3 py-1 font-mono text-xs font-medium text-slate-700">
               <span
                 className="h-2.5 w-2.5 rounded-full"
-                style={{ backgroundColor: domain.color || "#6366F1" }}
+                style={{ backgroundColor: domain.color || "#5045E6" }}
               />
               {domain.code}
             </span>
@@ -331,7 +331,7 @@ export default function PracticeDomain() {
                     <Badge tone={stMeta.tone} className="whitespace-nowrap">{stMeta.label}</Badge>
                     <Link
                       to={`/student/practice/${q.id}`}
-                      className="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-medium text-white transition hover:bg-slate-800"
+                      className="inline-flex items-center gap-1.5 rounded-lg bg-brand-600 px-3 py-1.5 text-xs font-medium text-white shadow-sm transition hover:bg-brand-700"
                     >
                       {actionLabel}
                       <ArrowRight className="h-3.5 w-3.5" />

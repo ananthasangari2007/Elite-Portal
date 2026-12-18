@@ -146,3 +146,151 @@ def test_student_domains_includes_next_day_and_enrolled_at(client):
     }
     assert by_code["DSA"]["enrolled_at"] is not None
     assert {item["code"] for item in data["available"]} == {"AIML", "EMBEDDED"}
+
+
+def test_pre_enrolled_compulsory_dsa_student_can_complete_first_selection(client):
+    from app.database import db
+
+    seed_domains()
+    student = make_user("firstlogin@test.com", "student")
+    dsa_id = domain("DSA").id
+    fs_id = domain("FULLSTACK").id
+    aiml_id = domain("AIML").id
+
+    # Simulate onboarding (_ensure_compulsory_enrollments) before first domain save.
+    db.session.add(StudentDomainEnrollment(student_id=student.id, domain_id=dsa_id, is_active=True))
+    db.session.commit()
+
+    assert login(client, "firstlogin@test.com", "student").status_code == 200
+
+    initial = client.get("/api/v1/student/domains")
+    assert initial.status_code == 200
+    init_data = initial.json()["data"]
+    assert init_data["is_locked"] is False
+    assert init_data["domain_selection_completed"] is False
+    assert [d["code"] for d in init_data["enrolled"]] == ["DSA"]
+
+    saved = client.post("/api/v1/student/domains", json={"domain_ids": [dsa_id, fs_id, aiml_id]})
+    assert saved.status_code == 200, saved.text
+    saved_data = saved.json()["data"]
+    assert saved_data["is_locked"] is True
+    assert saved_data["domain_selection_completed"] is True
+    assert {d["code"] for d in saved_data["enrolled"]} == {"DSA", "FULLSTACK", "AIML"}
+
+    after = client.get("/api/v1/student/domains").json()["data"]
+    assert after["is_locked"] is True
+    assert after["domain_selection_completed"] is True
+    assert {d["code"] for d in after["enrolled"]} == {"DSA", "FULLSTACK", "AIML"}
+    assert client.get("/api/v1/auth/me").json()["data"]["user"]["domain_selection_completed"] is True
+
+
+def test_dsa_only_first_selection_locks_permanently(client):
+    student = _setup(client, "dsaonly@test.com")
+    dsa_id = domain("DSA").id
+    fs_id = domain("FULLSTACK").id
+
+    res = client.post("/api/v1/student/domains", json={"domain_ids": [dsa_id]})
+    assert res.status_code == 200
+    assert res.json()["data"]["is_locked"] is True
+    assert _active_ids(student.id) == {dsa_id}
+
+    blocked = client.post("/api/v1/student/domains", json={"domain_ids": [dsa_id, fs_id]})
+    assert blocked.status_code == 403
+    assert blocked.json()["error"]["code"] == "domain_change_locked"
+    assert _active_ids(student.id) == {dsa_id}
+
+
+def test_cannot_add_remove_or_replace_after_finalization(client):
+    student = _setup(client, "locked@test.com")
+    dsa_id = domain("DSA").id
+    fs_id = domain("FULLSTACK").id
+    aiml_id = domain("AIML").id
+
+    assert client.post("/api/v1/student/domains", json={"domain_ids": [dsa_id, fs_id]}).status_code == 200
+
+    # Add
+    r_add = client.post("/api/v1/student/domains", json={"domain_ids": [dsa_id, fs_id, aiml_id]})
+    assert r_add.status_code == 403 and r_add.json()["error"]["code"] == "domain_change_locked"
+    # Remove
+    r_rem = client.post("/api/v1/student/domains", json={"domain_ids": [dsa_id]})
+    assert r_rem.status_code == 403 and r_rem.json()["error"]["code"] == "domain_change_locked"
+    # Replace
+    r_rep = client.post("/api/v1/student/domains", json={"domain_ids": [dsa_id, aiml_id]})
+    assert r_rep.status_code == 403 and r_rep.json()["error"]["code"] == "domain_change_locked"
+
+    assert _active_ids(student.id) == {dsa_id, fs_id}
+
+
+def test_duplicate_domain_ids_deduplicated_without_duplicate_rows(client):
+    student = _setup(client, "dups@test.com")
+    dsa_id = domain("DSA").id
+    fs_id = domain("FULLSTACK").id
+
+    res = client.post("/api/v1/student/domains", json={"domain_ids": [fs_id, fs_id, dsa_id, dsa_id]})
+    assert res.status_code == 200
+    assert _active_ids(student.id) == {dsa_id, fs_id}
+    assert StudentDomainEnrollment.query.filter_by(student_id=student.id).count() == 2
+
+
+def test_migration_domain_selection_completed_backfill(tmp_path):
+    from alembic import command
+    from sqlalchemy import create_engine, inspect, text
+
+    from app.cli import _alembic_config
+    import app.database as db_mod
+
+    db_file = tmp_path / "domain_mig.sqlite3"
+    test_url = f"sqlite:///{db_file.as_posix()}"
+
+    orig_engine = db_mod.engine
+    orig_session = db_mod.SessionLocal
+    temp_engine = create_engine(test_url)
+    db_mod.engine = temp_engine
+    db_mod.db.engine = temp_engine
+    try:
+        cfg = _alembic_config()
+        command.upgrade(cfg, "e5f7a9b1c3d5")
+        with temp_engine.begin() as conn:
+            conn.execute(
+                text(
+                    "INSERT INTO domain (code, name, is_compulsory, is_active, created_at) "
+                    "VALUES ('DSA', 'DSA', 1, 1, CURRENT_TIMESTAMP), ('FULLSTACK', 'Full Stack', 0, 1, CURRENT_TIMESTAMP)"
+                )
+            )
+            conn.execute(
+                text(
+                    "INSERT INTO \"user\" (name, email, role, approval_status, password_hash, is_active_account, has_active_sprint_penalty, profile_completed, created_at) "
+                    "VALUES "
+                    "('Only DSA', 'onlydsa@test.com', 'student', 'approved', 'h', 1, 0, 1, CURRENT_TIMESTAMP), "
+                    "('Has Opt', 'hasopt@test.com', 'student', 'approved', 'h', 1, 0, 1, CURRENT_TIMESTAMP)"
+                )
+            )
+            dsa_id = conn.execute(text("SELECT id FROM domain WHERE code='DSA'")).scalar()
+            fs_id = conn.execute(text("SELECT id FROM domain WHERE code='FULLSTACK'")).scalar()
+            u1 = conn.execute(text("SELECT id FROM \"user\" WHERE email='onlydsa@test.com'")).scalar()
+            u2 = conn.execute(text("SELECT id FROM \"user\" WHERE email='hasopt@test.com'")).scalar()
+            conn.execute(
+                text(
+                    "INSERT INTO student_domain_enrollment (student_id, domain_id, is_active, enrolled_at) "
+                    "VALUES (:u1, :dsa, 1, CURRENT_TIMESTAMP), (:u2, :dsa, 1, CURRENT_TIMESTAMP), (:u2, :fs, 1, CURRENT_TIMESTAMP)"
+                ),
+                {"u1": u1, "u2": u2, "dsa": dsa_id, "fs": fs_id},
+            )
+
+        command.upgrade(cfg, "head")
+        cols = {c["name"] for c in inspect(temp_engine).get_columns("user")}
+        assert "domain_selection_completed" in cols
+        with temp_engine.connect() as conn:
+            u1_done = conn.execute(text("SELECT domain_selection_completed FROM \"user\" WHERE email='onlydsa@test.com'")).scalar()
+            u2_done = conn.execute(text("SELECT domain_selection_completed FROM \"user\" WHERE email='hasopt@test.com'")).scalar()
+            assert bool(u1_done) is False
+            assert bool(u2_done) is True
+
+        command.downgrade(cfg, "e5f7a9b1c3d5")
+        cols_after = {c["name"] for c in inspect(temp_engine).get_columns("user")}
+        assert "domain_selection_completed" not in cols_after
+    finally:
+        temp_engine.dispose()
+        db_mod.engine = orig_engine
+        db_mod.db.engine = orig_engine
+        db_mod.SessionLocal = orig_session

@@ -97,7 +97,7 @@ export default function Practice() {
       <div className="grid gap-5 lg:grid-cols-12">
         {/* Continue practising hero */}
         <section className="min-w-0 lg:col-span-7">
-          <div className="flex h-full flex-col justify-between rounded-2xl bg-gradient-to-br from-[#1B1D4D] via-[#24276B] to-[#171942] p-6 text-white shadow-sm">
+          <div className="flex h-full flex-col justify-between rounded-2xl student-hero p-6">
             <div>
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <span className="inline-flex items-center gap-1.5 rounded-full bg-white/10 px-2.5 py-1 text-[11px] font-medium text-indigo-100">
@@ -190,9 +190,9 @@ export default function Practice() {
                 {activeTrack.next_question ? (
                   <Link
                     to={`/student/practice/${activeTrack.next_question.id}`}
-                    className="inline-flex items-center gap-2 rounded-lg bg-white px-4 py-2 text-xs font-semibold text-indigo-950 transition hover:bg-indigo-50"
+                    className="inline-flex items-center gap-2 rounded-lg bg-amber-400 px-4 py-2 text-xs font-semibold text-slate-950 shadow-sm transition hover:bg-amber-300"
                   >
-                    <Sparkles className="h-3.5 w-3.5 text-indigo-600" />
+                    <Sparkles className="h-3.5 w-3.5 text-slate-950" />
                     Resume practice
                     <ArrowRight className="h-3.5 w-3.5" />
                   </Link>
@@ -210,21 +210,21 @@ export default function Practice() {
 
         {/* Free compiler card */}
         <section className="min-w-0 lg:col-span-5">
-          <div className="flex h-full flex-col justify-between rounded-2xl border border-slate-800 bg-[#0F172A] p-6 text-slate-100 shadow-sm">
+          <div className="flex h-full flex-col justify-between rounded-2xl border border-brand-500/40 student-card-banner p-6 shadow-soft">
             <div>
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <span className="inline-flex items-center gap-2 text-sm font-semibold text-white">
-                  <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-indigo-500/20 text-indigo-300">
+                  <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-white/15 text-white">
                     <Terminal className="h-4 w-4" />
                   </span>
                   Free compiler
                 </span>
-                <span className="rounded-full border border-slate-700 bg-slate-800/80 px-2.5 py-0.5 text-[11px] font-medium text-slate-300">
+                <span className="rounded-full border border-white/20 bg-white/15 px-2.5 py-0.5 text-[11px] font-medium text-white">
                   Ungraded sandbox
                 </span>
               </div>
 
-              <p className="mt-3 text-sm leading-relaxed text-slate-300">
+              <p className="mt-3 text-sm leading-relaxed text-indigo-100">
                 Write, compile, and run snippets with custom stdin. Nothing is saved or graded, so you can test ideas freely.
               </p>
 
@@ -232,7 +232,7 @@ export default function Practice() {
                 {PRACTICE_LANGUAGES.map((lang) => (
                   <span
                     key={lang.id}
-                    className="rounded-md border border-slate-700 bg-slate-900 px-2.5 py-1 font-mono text-xs text-slate-200"
+                    className="rounded-md border border-white/20 bg-white/10 px-2.5 py-1 font-mono text-xs text-white"
                   >
                     {lang.label}
                   </span>
@@ -240,13 +240,13 @@ export default function Practice() {
               </div>
             </div>
 
-            <div className="mt-6 flex items-center justify-between gap-3 border-t border-slate-800 pt-4">
-              <span className="font-mono text-[11px] text-slate-400">
+            <div className="mt-6 flex items-center justify-between gap-3 border-t border-white/15 pt-4">
+              <span className="font-mono text-[11px] text-indigo-100/80">
                 stdin / stdout ready
               </span>
               <Link
                 to="/student/compiler"
-                className="inline-flex items-center gap-2 rounded-lg bg-indigo-500 px-4 py-2 text-xs font-semibold text-white transition hover:bg-indigo-400"
+                className="inline-flex items-center gap-2 rounded-lg bg-amber-400 px-4 py-2 text-xs font-semibold text-slate-950 shadow-sm transition hover:bg-amber-300"
               >
                 Open compiler
                 <ArrowRight className="h-3.5 w-3.5" />
@@ -292,7 +292,7 @@ export default function Practice() {
                       <div className="flex min-w-0 items-center gap-2.5">
                         <span
                           className="h-3 w-3 shrink-0 rounded-full"
-                          style={{ backgroundColor: d.color || "#6366F1" }}
+                          style={{ backgroundColor: d.color || "#5045E6" }}
                         />
                         <div className="min-w-0">
                           <div className="truncate text-sm font-semibold text-slate-900">
@@ -355,7 +355,7 @@ export default function Practice() {
                     {hasQuestions ? (
                       <Link
                         to={`/student/practice/domains/${d.domain_id}`}
-                        className="inline-flex w-full items-center justify-between rounded-lg bg-slate-900 px-3.5 py-2 text-xs font-medium text-white transition hover:bg-slate-800"
+                        className="inline-flex w-full items-center justify-between rounded-lg bg-brand-600 px-3.5 py-2 text-xs font-medium text-white shadow-sm transition hover:bg-brand-700"
                       >
                         <span>Explore questions</span>
                         <ArrowRight className="h-3.5 w-3.5" />
