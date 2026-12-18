@@ -39,6 +39,7 @@ from app.models import (
     User,
 )
 from app.services.portal import admin_dashboard, audit, domain_ids_for, notify, now_utc
+from app.services.proctoring import list_terminated_attempts
 from app.services.student_authorization import get_student_email_authorization
 
 router = APIRouter(prefix="/api/v1", tags=["admin"])
@@ -404,6 +405,16 @@ def assessment_registry(
     query = query.order_by(Assessment.created_at.desc())
     paged = paginate(query, page=page, per_page=per_page)
     return ok([assessment_public(a) for a in paged["items"]], meta=paged["meta"])
+
+
+@router.get("/admin/proctoring/terminated")
+def terminated_attempts(
+    page: int = Query(1),
+    per_page: int = Query(20),
+    current_user: User = Depends(require_roles("admin")),
+):
+    result = list_terminated_attempts(page, per_page)
+    return ok(result["items"], meta=result["meta"])
 
 
 @router.post("/admin/assessments/{assessment_id}/reopen")

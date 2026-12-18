@@ -141,6 +141,8 @@ class AssessmentAttempt(db.Model):
     points_override_reason = db.Column(db.Text)
     # Integrity flags
     integrity_flags = db.Column(db.JSON, default=list)
+    # Set when proctoring ended the test; null for normal submissions.
+    terminated_reason = db.Column(db.String(200))
     ip_address = db.Column(db.String(50))
     created_at = db.Column(db.DateTime, default=datetime.utcnow, nullable=False)
 

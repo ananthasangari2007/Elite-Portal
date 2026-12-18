@@ -45,8 +45,16 @@ from app.models.platform import (
     SystemSetting,
     GradingHistory,
 )
+from app.models.practice import (
+    PracticeQuestion,
+    PracticeTestCase,
+    PracticeSubmission,
+)
+from app.models.preference import UserPreference
+from app.models.slot import ExamSlot, SlotBooking
 
 __all__ = [
+    "UserPreference", "ExamSlot", "SlotBooking",
     "User", "PasswordResetToken", "StudentEmailAuthorization",
     "Task", "PointTransaction", "PointRule", "Submission",
     "SupportMessage", "EliteSprintBid", "EliteSprintSession",
@@ -59,4 +67,5 @@ __all__ = [
     "Appeal", "StudentRequest", "RequestMessage",
     "Announcement", "Notification", "AuditLog", "SystemSetting",
     "GradingHistory",
+    "PracticeQuestion", "PracticeTestCase", "PracticeSubmission",
 ]

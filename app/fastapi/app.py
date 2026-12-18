@@ -32,6 +32,7 @@ from app.fastapi.routers.student import router as student_router
 from app.fastapi.routers.coordinator import router as coordinator_router
 from app.fastapi.routers.faculty import router as faculty_router
 from app.fastapi.routers.admin import router as admin_router
+from app.fastapi.routers.slots import router as slots_router
 from app.fastapi.routers.admin_students import router as admin_students_router
 
 logging.basicConfig(
@@ -215,6 +216,7 @@ def create_app() -> FastAPI:
     app.include_router(coordinator_router)
     app.include_router(faculty_router)
     app.include_router(admin_router)
+    app.include_router(slots_router)
     app.include_router(admin_students_router)
 
     # Uploaded files are served only through GET /api/v1/files/{key}, which enforces

@@ -30,6 +30,8 @@ export type User = {
   github_url?: string | null;
   leetcode_url?: string | null;
   avatar_url?: string | null;
+  handle?: string | null;
+  headline?: string | null;
   profile_completed?: boolean;
   approval_status?: string;
   is_active?: boolean;

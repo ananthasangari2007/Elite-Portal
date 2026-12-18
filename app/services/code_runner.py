@@ -80,6 +80,11 @@ def get_compiler_paths():
     }
 
 
+# Windows MinGW binaries need -static to avoid missing runtime DLLs; Linux hosts
+# often lack static libc/libstdc++, so link dynamically there.
+STATIC_FLAGS = ["-static"] if os.name == "nt" else []
+
+
 def normalize_language(lang: str) -> str:
     l = (lang or "").strip().lower()
     if l in ("python", "python3", "py"):
@@ -176,10 +181,9 @@ def run_code(language: str, code: str, stdin: str = "", timeout_seconds: float =
             src_path.write_text(code, encoding="utf-8")
             exe_path = tmp_dir / "solution.exe"
 
-            # Compile with static linking to prevent missing runtime DLL errors
             try:
                 comp = subprocess.run(
-                    [tools["gcc"], "-O2", "-static", str(src_path), "-o", str(exe_path)],
+                    [tools["gcc"], "-O2", *STATIC_FLAGS, str(src_path), "-o", str(exe_path)],
                     capture_output=True,
                     text=True,
                     timeout=compile_timeout,
@@ -244,10 +248,9 @@ def run_code(language: str, code: str, stdin: str = "", timeout_seconds: float =
             src_path.write_text(code, encoding="utf-8")
             exe_path = tmp_dir / "solution.exe"
 
-            # Compile with static linking for libstdc++ and winpthreads
             try:
                 comp = subprocess.run(
-                    [tools["g++"], "-O2", "-static", "-std=c++17", str(src_path), "-o", str(exe_path)],
+                    [tools["g++"], "-O2", *STATIC_FLAGS, "-std=c++17", str(src_path), "-o", str(exe_path)],
                     capture_output=True,
                     text=True,
                     timeout=compile_timeout,
@@ -485,10 +488,16 @@ def run_code(language: str, code: str, stdin: str = "", timeout_seconds: float =
             }
 
 
-def evaluate_test_cases(language: str, code: str, test_cases: list) -> dict:
+def evaluate_test_cases(
+    language: str,
+    code: str,
+    test_cases: list,
+    stop_on_compile_error: bool = False,
+) -> dict:
     results = []
     passed = 0
     total = len(test_cases)
+    compile_failed = False
 
     for i, tc in enumerate(test_cases, start=1):
         input_data = (tc.input_data if hasattr(tc, "input_data") else tc.get("input_data")) or ""
@@ -497,11 +506,29 @@ def evaluate_test_cases(language: str, code: str, test_cases: list) -> dict:
         ) or ""
         is_hidden = bool(tc.is_hidden if hasattr(tc, "is_hidden") else tc.get("is_hidden"))
 
+        if compile_failed:
+            # The code cannot compile, so recompiling for every case would only repeat the same error.
+            results.append(
+                {
+                    "case_number": i,
+                    "passed": False,
+                    "status": "skipped",
+                    "input": "<Hidden>" if is_hidden else input_data,
+                    "expected": "<Hidden>" if is_hidden else expected_output.strip(),
+                    "actual": "",
+                    "error": None,
+                    "execution_time_ms": 0,
+                }
+            )
+            continue
+
         run_res = run_code(language, code, stdin=input_data, timeout_seconds=5.0)
         actual = (run_res.get("stdout") or "").strip()
         expected = expected_output.strip()
 
         is_passed = run_res.get("status") == "success" and actual == expected
+        if stop_on_compile_error and run_res.get("status") == "compile_error":
+            compile_failed = True
         if is_passed:
             passed += 1
 
@@ -525,3 +552,23 @@ def evaluate_test_cases(language: str, code: str, test_cases: list) -> dict:
         "score_percent": int((passed / total) * 100) if total > 0 else 100,
         "results": results,
     }
+
+
+def run_sample_cases(language: str, code: str, question, fall_back_to_fields: bool = False) -> dict:
+    """Run a question's visible sample cases (first three) so hidden cases stay hidden until Submit.
+
+    ``fall_back_to_fields`` uses the question's sample_input/sample_output when it has no sample cases.
+    """
+    samples = sorted(
+        (tc for tc in question.test_cases if tc.is_sample),
+        key=lambda t: (t.display_order, t.id),
+    )[:3]
+    cases = [
+        {"input_data": tc.input_data or "", "expected_output": tc.expected_output, "is_hidden": False}
+        for tc in samples
+    ]
+    if fall_back_to_fields and not cases and question.sample_output:
+        cases = [{"input_data": question.sample_input or "", "expected_output": question.sample_output, "is_hidden": False}]
+    result = evaluate_test_cases(language, code, cases, stop_on_compile_error=True)
+    result["mode"] = "samples"
+    return result
