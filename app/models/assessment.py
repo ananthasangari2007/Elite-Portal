@@ -13,12 +13,25 @@ class Assessment(db.Model):
     title = db.Column(db.String(200), nullable=False)
     description = db.Column(db.Text)
     assessment_type = db.Column(db.String(30), nullable=False, index=True)
-    # Types: mcq | coding | betting
+    # Types: mcq | coding | betting | fullstack
     grading_mode = db.Column(db.String(30), default="automatic", nullable=False)
     # automatic | manual
     attendance_points = db.Column(db.Integer, default=5, nullable=False)
     allowed_languages = db.Column(db.JSON, default=list, nullable=True)
     # List of allowed compilers/languages: e.g. ["python3", "c", "cpp", "java", "javascript", "web"]
+    # Dynamic Question Bank & Allocation configuration (optional; static assessments leave allocation_mode='static')
+    question_bank_id = db.Column(
+        db.Integer,
+        db.ForeignKey("assessment_question_banks.id", use_alter=True, name="fk_assessment_question_bank_id"),
+        nullable=True,
+        index=True,
+    )
+    questions_per_student = db.Column(db.Integer, nullable=True)
+    allocation_mode = db.Column(db.String(20), default="static", nullable=False)
+    # static | dynamic
+    allocation_status = db.Column(db.String(30), default="not_required", nullable=False)
+    # not_required | pending | allocated | failed
+    allocated_at = db.Column(db.DateTime, nullable=True)
     total_marks = db.Column(db.Integer, default=0, nullable=False)
     time_limit_minutes = db.Column(db.Integer)
     max_attempts = db.Column(db.Integer, default=1, nullable=False)
@@ -43,6 +56,11 @@ class Assessment(db.Model):
                                 order_by="AssessmentQuestion.display_order", cascade="all, delete-orphan")
     attempts = db.relationship("AssessmentAttempt", back_populates="assessment", lazy="dynamic")
     creator = db.relationship("User", foreign_keys=[created_by])
+    question_bank = db.relationship("AssessmentQuestionBank", foreign_keys=[question_bank_id])
+
+    @property
+    def is_dynamic(self):
+        return self.allocation_mode == "dynamic" and self.question_bank_id is not None
 
     @property
     def is_available(self):

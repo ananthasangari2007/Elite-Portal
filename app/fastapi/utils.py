@@ -327,7 +327,20 @@ def assessment_public(assessment, include_questions: bool = False, include_answe
         "scheduled_end": iso(assessment.scheduled_end),
         "instructions": assessment.instructions,
         "available": assessment.is_available,
-        "question_count": len(assessment.questions),
+        "question_count": (
+            getattr(assessment, "questions_per_student", None)
+            if getattr(assessment, "allocation_mode", "static") == "dynamic"
+            and getattr(assessment, "questions_per_student", None)
+            else len(assessment.questions)
+        ),
+        "allocation_mode": getattr(assessment, "allocation_mode", "static") or "static",
+        "question_bank_id": getattr(assessment, "question_bank_id", None),
+        "question_bank_name": (
+            assessment.question_bank.name if getattr(assessment, "question_bank", None) else None
+        ),
+        "questions_per_student": getattr(assessment, "questions_per_student", None),
+        "allocation_status": getattr(assessment, "allocation_status", "not_required") or "not_required",
+        "allocated_at": iso(getattr(assessment, "allocated_at", None)),
         "published_at": iso(assessment.published_at),
         "created_at": iso(assessment.created_at),
     }

@@ -40,6 +40,7 @@ const StudentSettings = lazy(() => import("./pages/student/Settings"));
 const CoordinatorDashboard = lazy(() => import("./pages/coordinator/Dashboard"));
 const AssessmentDashboard = lazy(() => import("./pages/assessment/Dashboard"));
 const ContentBuilder = lazy(() => import("./pages/coordinator/ContentBuilder"));
+const QuestionBanks = lazy(() => import("./pages/coordinator/QuestionBanks"));
 const AssessmentBuilder = lazy(() => import("./pages/coordinator/AssessmentBuilder"));
 const CoordinatorSubmissions = lazy(() => import("./pages/coordinator/Submissions"));
 const SubmissionDetail = lazy(() => import("./pages/coordinator/SubmissionDetail"));
@@ -288,6 +289,14 @@ export default function App() {
             element={
               <ProtectedRoute roles={["coordinator", "admin"]}>
                 <ContentBuilder />
+              </ProtectedRoute>
+            }
+          />
+          <Route
+            path="/coordinator/question-banks"
+            element={
+              <ProtectedRoute roles={["coordinator", "admin"]}>
+                <QuestionBanks />
               </ProtectedRoute>
             }
           />

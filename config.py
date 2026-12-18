@@ -102,3 +102,13 @@ class Config:
 
     # Firebase Authentication (Student Google Sign-In verification only)
     FIREBASE_PROJECT_ID = os.getenv("FIREBASE_PROJECT_ID", "elite-portal-bacd9")
+
+    # Secure Isolated Code Evaluation Service (Phase 9)
+    # Modes: "judge0" (recommended remote sandbox) | "docker" (local isolated container) | "disabled" | "local_dev_unsafe" (dev only)
+    CODE_RUNNER_MODE = os.getenv("CODE_RUNNER_MODE", "disabled" if is_production else "disabled").strip().lower()
+    CODE_RUNNER_URL = os.getenv("CODE_RUNNER_URL", "").strip()
+    CODE_RUNNER_API_KEY = os.getenv("CODE_RUNNER_API_KEY", "").strip()
+    CODE_RUNNER_CPU_LIMIT_SECONDS = float(os.getenv("CODE_RUNNER_CPU_LIMIT_SECONDS", "3.0"))
+    CODE_RUNNER_MEMORY_LIMIT_KB = int(os.getenv("CODE_RUNNER_MEMORY_LIMIT_KB", "131072"))  # 128 MB
+    CODE_RUNNER_MAX_OUTPUT_BYTES = int(os.getenv("CODE_RUNNER_MAX_OUTPUT_BYTES", "65536"))  # 64 KB
+

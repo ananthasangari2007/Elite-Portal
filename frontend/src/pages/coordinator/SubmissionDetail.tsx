@@ -108,7 +108,25 @@ export default function SubmissionDetail() {
   const attempt = data.attempt || data;
   const answers = data.answers || [];
   const coding = data.coding_submissions || [];
+  const dynamicSubs = data.dynamic_submissions || [];
   const history = data.grading_history || [];
+
+  async function gradeDynamicSub(sub: any, scoreVal: number, fb: string) {
+    setSaving(true);
+    try {
+      await api.post(`/coordinator/bank-submissions/${sub.id}/grade`, {
+        score: scoreVal,
+        feedback: fb,
+      });
+      push("Submission graded.", "success");
+      const res = await api.get<any>(`/coordinator/submissions/${attemptId}`);
+      setData(res);
+    } catch (e: any) {
+      push(e.message, "error");
+    } finally {
+      setSaving(false);
+    }
+  }
 
   return (
     <div>
@@ -219,6 +237,78 @@ export default function SubmissionDetail() {
                   )}
                 </div>
               ))}
+            </Card>
+          )}
+
+          {dynamicSubs.length > 0 && (
+            <Card title="Dynamic Bank Submissions">
+              <div className="space-y-4">
+                {dynamicSubs.map((s: any) => {
+                  const previewDoc =
+                    s.submission_type === "fullstack"
+                      ? `<!DOCTYPE html><html><head><style>${s.css_code || ""}</style></head><body>${s.html_code || ""}<script>${s.js_code || ""}</script></body></html>`
+                      : "";
+                  return (
+                    <div key={s.id} className="rounded-xl border border-slate-200 p-4 space-y-3">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div>
+                          <p className="text-sm font-semibold text-slate-800">{s.question_title || `Question #${s.question_id}`}</p>
+                          <p className="text-xs text-slate-500">
+                            {humanize(s.submission_type)}{s.language ? ` · ${s.language.toUpperCase()}` : ""} · Score: {s.score}/{s.max_score}
+                          </p>
+                        </div>
+                        <StatusBadge status={s.status} />
+                      </div>
+                      {s.submission_type === "coding" && s.code && (
+                        <pre className="max-h-64 overflow-auto rounded-lg bg-slate-900 p-3 text-xs text-slate-100">{s.code}</pre>
+                      )}
+                      {s.submission_type === "fullstack" && (
+                        <>
+                          {s.repo_or_preview_url && (
+                            <p className="text-xs">
+                              URL: <a href={s.repo_or_preview_url} target="_blank" rel="noreferrer" className="text-brand-600 underline">{s.repo_or_preview_url}</a>
+                            </p>
+                          )}
+                          <div className="h-64 overflow-hidden rounded-lg border border-slate-200 bg-white">
+                            <iframe title={`preview-${s.id}`} srcDoc={previewDoc} sandbox="allow-scripts" className="h-full w-full border-0" />
+                          </div>
+                          {s.evaluation?.checks_detail?.length > 0 && (
+                            <div className="grid gap-1.5 sm:grid-cols-2 text-xs">
+                              {s.evaluation.checks_detail.map((c: any) => (
+                                <div key={c.check} className="rounded border border-slate-100 bg-slate-50 px-2.5 py-1.5">
+                                  <strong>{c.passed ? "PASS" : "CHECK"}:</strong> {c.label}
+                                </div>
+                              ))}
+                            </div>
+                          )}
+                        </>
+                      )}
+                      <div className="flex flex-wrap items-end gap-2 pt-2 border-t border-slate-100">
+                        <Field label={`Score (0–${s.max_score})`}>
+                          <input
+                            type="number"
+                            min="0"
+                            max={s.max_score}
+                            className="input w-24"
+                            defaultValue={s.score}
+                            id={`dyn-score-${s.id}`}
+                          />
+                        </Field>
+                        <button
+                          className="btn-primary text-xs"
+                          disabled={saving}
+                          onClick={() => {
+                            const el = document.getElementById(`dyn-score-${s.id}`) as HTMLInputElement | null;
+                            gradeDynamicSub(s, Number(el?.value ?? s.score), feedback || s.reviewer_feedback || "");
+                          }}
+                        >
+                          Save Question Grade
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
             </Card>
           )}
 

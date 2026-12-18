@@ -17,6 +17,7 @@ from app.fastapi.auth import ApiError, get_current_user, get_current_user_option
 from app.fastapi.utils import iso, ok
 from app.models.domain import LearningDay, LearningMaterial, StudentDomainEnrollment
 from app.models.platform import Notification, RequestMessage, StudentRequest, TaskEvidence
+from app.models.question_bank import AssessmentQuestionAsset, StudentQuestionAllocation
 from app.models.user import User
 from app.services.portal import notify, now_utc
 from app.services.profile import public_profile
@@ -79,6 +80,16 @@ def _can_read_key(user: Optional[User], key: str) -> bool:
         if row is None:
             return False
         return row.student_id == user.id
+    if key.startswith("question_assets/"):
+        asset = AssessmentQuestionAsset.query.filter_by(file_key=key).first()
+        if asset is None:
+            return False
+        # Students may ONLY read reference images for questions allocated to them!
+        alloc = StudentQuestionAllocation.query.filter_by(
+            student_id=user.id,
+            question_id=asset.question_id,
+        ).first()
+        return alloc is not None
     return user.role == "student" and key.startswith(f"evidence/{user.id}/")
 
 

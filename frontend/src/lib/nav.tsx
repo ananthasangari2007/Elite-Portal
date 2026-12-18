@@ -69,6 +69,7 @@ export const NAV: Record<Role, NavSection[]> = {
       items: [
         { label: "Assessment Dashboard", to: "/assessment", icon: LayoutDashboard, end: true },
         { label: "Learning Days", to: "/coordinator/content", icon: Library },
+        { label: "Question Banks", to: "/coordinator/question-banks", icon: Code2 },
         { label: "Assessments", to: "/coordinator/assessments", icon: ClipboardCheck },
         { label: "Grading Queue", to: "/faculty/grading", icon: ShieldCheck },
         { label: "Submissions", to: "/coordinator/submissions", icon: ClipboardList },
@@ -130,6 +131,7 @@ export const NAV: Record<Role, NavSection[]> = {
         { label: "Users", to: "/admin/users", icon: Users },
         { label: "Domains", to: "/admin/domains", icon: Layers },
         { label: "Content", to: "/admin/content", icon: Library },
+        { label: "Question Banks", to: "/coordinator/question-banks", icon: Code2 },
         { label: "Assessments", to: "/admin/assessments", icon: ClipboardCheck },
         { label: "Elite Tasks", to: "/admin/tasks", icon: Target },
       ],

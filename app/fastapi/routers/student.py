@@ -177,6 +177,67 @@ def _attempt_deadline(attempt: AssessmentAttempt):
 
 
 def _attempt_payload(attempt: AssessmentAttempt, resumed: bool = False):
+    deadline = _attempt_deadline(attempt)
+    if getattr(attempt.assessment, "allocation_mode", "static") == "dynamic":
+        from app.models.question_bank import DynamicAssessmentSubmission
+        from app.services.question_allocation import get_student_allocations
+        from app.services.question_bank import bank_question_student
+        from app.services.secure_evaluator import get_evaluator_status
+
+        allocs = get_student_allocations(attempt.assessment_id, attempt.student_id)
+        payload_questions = [
+            bank_question_student(a.question, display_order=a.display_order)
+            for a in allocs
+            if a.question is not None
+        ]
+        dyn_subs = DynamicAssessmentSubmission.query.filter_by(attempt_id=attempt.id).all()
+        return {
+            "attempt": attempt_public(attempt),
+            "assessment": assessment_public(attempt.assessment),
+            "questions": payload_questions,
+            "answers": [],
+            "dynamic_submissions": [
+                {
+                    "id": s.id,
+                    "question_id": s.question_id,
+                    "submission_type": s.submission_type,
+                    "language": s.language,
+                    "code": s.code,
+                    "html_code": s.html_code,
+                    "css_code": s.css_code,
+                    "js_code": s.js_code,
+                    "repo_or_preview_url": s.repo_or_preview_url,
+                    "notes": s.notes,
+                    "status": s.status,
+                    "score": s.score,
+                    "max_score": s.max_score,
+                    "reviewer_feedback": s.reviewer_feedback,
+                    "submitted_at": iso(s.submitted_at),
+                    "evaluation": (
+                        {
+                            "evaluator_type": s.evaluations[0].evaluator_type,
+                            "execution_backend": s.evaluations[0].execution_backend,
+                            "passed_cases": s.evaluations[0].passed_cases,
+                            "total_cases": s.evaluations[0].total_cases,
+                            "score_percent": s.evaluations[0].score_percent,
+                            "marks_awarded": s.evaluations[0].marks_awarded,
+                            "case_summary": s.evaluations[0].case_summary or [],
+                            "checks_detail": s.evaluations[0].checks_detail or [],
+                            "feedback": s.evaluations[0].feedback,
+                        }
+                        if s.evaluations
+                        else None
+                    ),
+                }
+                for s in dyn_subs
+            ],
+            "evaluator": get_evaluator_status(),
+            "deadline": iso(deadline),
+            "server_time": iso(now_utc()),
+            "resumed": resumed,
+            "warnings_left": warnings_left(attempt),
+        }
+
     questions = list(attempt.assessment.questions)
     if attempt.assessment.shuffle_questions:
         seed = int(hashlib.sha256(f"q{attempt.id}".encode()).hexdigest(), 16) % (2**31)
@@ -191,7 +252,6 @@ def _attempt_payload(attempt: AssessmentAttempt, resumed: bool = False):
         payload_questions.append(data)
 
     saved = {a.question_id: a for a in attempt.answers}
-    deadline = _attempt_deadline(attempt)
     return {
         "attempt": attempt_public(attempt),
         "assessment": assessment_public(attempt.assessment),
@@ -746,6 +806,17 @@ def start_attempt(assessment_id: int, request: Request, user: User = Depends(req
         else:
             raise ApiError("This assessment is not currently available.", 403, "not_available")
 
+    if getattr(assessment, "allocation_mode", "static") == "dynamic":
+        from app.services.question_allocation import get_student_allocations
+
+        allocs = get_student_allocations(assessment.id, user.id)
+        if not allocs:
+            raise ApiError(
+                "Questions have not been allocated for your account on this assessment yet. Contact your coordinator.",
+                409,
+                "questions_not_allocated",
+            )
+
     used_auth_ids = {
         row[0]
         for row in db.session.query(AssessmentAttempt.authorization_id)
@@ -850,12 +921,27 @@ def submit_attempt(attempt_id: int, user: User = Depends(require_roles("student"
     for cs in attempt.coding_submissions:
         score += cs.marks_awarded or 0
 
+    if getattr(attempt.assessment, "allocation_mode", "static") == "dynamic":
+        from app.models.question_bank import DynamicAssessmentSubmission
+
+        dyn_subs = DynamicAssessmentSubmission.query.filter_by(attempt_id=attempt.id).all()
+        score += sum(s.score or 0 for s in dyn_subs)
+        has_pending_review = any(
+            s.status in {"awaiting_manual_review", "unavailable", "pending"} for s in dyn_subs
+        )
+    else:
+        has_pending_review = False
+
     attempt.score = score
     attempt.submitted_at = now_utc()
     attempt.time_taken_seconds = int((attempt.submitted_at - attempt.started_at).total_seconds())
 
     grading_mode = getattr(attempt.assessment, "grading_mode", "automatic") or "automatic"
-    if grading_mode == "automatic" or attempt.assessment.assessment_type in ("mcq", "betting"):
+    if (
+        not has_pending_review
+        and attempt.assessment.assessment_type != "fullstack"
+        and (grading_mode == "automatic" or attempt.assessment.assessment_type in ("mcq", "betting"))
+    ):
         attempt.status = "graded"
         if attempt.assessment.assessment_type == "betting":
             try:

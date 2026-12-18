@@ -274,6 +274,9 @@ class CreateAssessmentPayload(BaseModel):
     scheduled_end: Optional[str] = None
     instructions: Optional[str] = None
     questions: Optional[List[dict]] = []
+    allocation_mode: Optional[str] = "static"
+    question_bank_id: Optional[int] = None
+    questions_per_student: Optional[int] = None
 
 
 class GradeSubmissionPayload(BaseModel):
@@ -325,15 +328,16 @@ def _apply_questions(assessment: Assessment, questions_payload: list):
         text = (q.get("question_text") or "").strip()
         if len(text) < 3:
             raise ApiError("Each question needs text.", 400, "invalid_question")
+        coding_nested = q.get("coding") if isinstance(q.get("coding"), dict) else {}
         question = AssessmentQuestion(
             assessment_id=assessment.id,
             question_type=qtype,
             question_text=text,
             marks=get_int(q.get("marks"), 1, 1, name="marks"),
             display_order=get_int(q.get("display_order"), q_index, name="display_order"),
-            constraints=q.get("constraints"),
-            sample_input=q.get("sample_input"),
-            sample_output=q.get("sample_output"),
+            constraints=q.get("constraints") or coding_nested.get("constraints"),
+            sample_input=q.get("sample_input") or coding_nested.get("sample_input"),
+            sample_output=q.get("sample_output") or coding_nested.get("sample_output"),
             explanation=q.get("explanation"),
         )
         db.session.add(question)
@@ -353,7 +357,8 @@ def _apply_questions(assessment: Assessment, questions_payload: list):
                     )
                 )
         else:
-            for t_index, case in enumerate(q.get("test_cases") or [], start=1):
+            tcs = q.get("test_cases") if q.get("test_cases") is not None else coding_nested.get("test_cases")
+            for t_index, case in enumerate(tcs or [], start=1):
                 db.session.add(
                     TestCase(
                         question_id=question.id,
@@ -659,22 +664,58 @@ def create_assessment(payload: CreateAssessmentPayload, user: User = Depends(req
     if len(title) < 3:
         raise ApiError("Please provide an assessment title.", 400, "invalid_title")
     assessment_type = (payload.assessment_type or "mcq").strip().lower()
-    if assessment_type not in {"mcq", "coding", "betting"}:
-        raise ApiError("Assessment type must be mcq, coding or betting.", 400, "invalid_type")
+    if assessment_type not in {"mcq", "coding", "betting", "fullstack"}:
+        raise ApiError("Assessment type must be mcq, coding, betting, or fullstack.", 400, "invalid_type")
+
+    allocation_mode = (payload.allocation_mode or "static").strip().lower()
+    if allocation_mode not in {"static", "dynamic"}:
+        raise ApiError("allocation_mode must be static or dynamic.", 400, "invalid_allocation_mode")
 
     questions = payload.questions or []
-    computed_marks = sum(get_int(q.get("marks"), 1, 1, name="marks") for q in questions) if questions else 0
+    bank_id = None
+    q_per_student = None
+    auto_marks = 0
+    if allocation_mode == "dynamic":
+        from app.services.question_allocation import validate_dynamic_config
+
+        bank, k, published_qs = validate_dynamic_config(
+            domain_id=domain.id,
+            assessment_type=assessment_type,
+            bank_id=payload.question_bank_id,
+            questions_per_student=payload.questions_per_student,
+        )
+        bank_id = bank.id
+        q_per_student = k
+        avg_q_marks = round(sum((q.marks or 10) for q in published_qs) / len(published_qs)) if published_qs else 10
+        auto_marks = avg_q_marks * k
+    elif assessment_type == "fullstack":
+        raise ApiError(
+            "Full-stack assessments require selecting a Full-Stack Question Bank (dynamic allocation).",
+            400,
+            "missing_question_bank",
+        )
+
+    computed_marks = sum(get_int(q.get("marks"), 1, 1, name="marks") for q in questions) if questions else auto_marks
     total_marks = payload.total_marks or computed_marks
 
+    initial_status = payload.status if payload.status in {"draft", "published", "scheduled"} else "draft"
     assessment = Assessment(
         domain_id=domain.id,
         learning_day_id=payload.learning_day_id,
         title=title,
         description=payload.description,
         assessment_type=assessment_type,
-        grading_mode=(payload.grading_mode or "automatic").strip().lower(),
+        grading_mode=(
+            "manual"
+            if assessment_type == "fullstack"
+            else (payload.grading_mode or "automatic").strip().lower()
+        ),
         attendance_points=payload.attendance_points or 5,
         allowed_languages=payload.allowed_languages or [],
+        question_bank_id=bank_id,
+        questions_per_student=q_per_student,
+        allocation_mode=allocation_mode,
+        allocation_status="pending" if allocation_mode == "dynamic" else "not_required",
         total_marks=total_marks,
         time_limit_minutes=payload.time_limit_minutes,
         max_attempts=payload.max_attempts or 1,
@@ -682,22 +723,42 @@ def create_assessment(payload: CreateAssessmentPayload, user: User = Depends(req
         shuffle_questions=bool(payload.shuffle_questions),
         show_results_after=payload.show_results_after if payload.show_results_after in {"submission", "grading", "never"} else "submission",
         show_correct_answers=bool(payload.show_correct_answers),
-        status=payload.status if payload.status in {"draft", "published", "scheduled"} else "draft",
+        status="draft" if (allocation_mode == "dynamic" and initial_status == "published") else initial_status,
         scheduled_start=parse_dt(payload.scheduled_start, "scheduled_start"),
         scheduled_end=parse_dt(payload.scheduled_end, "scheduled_end"),
         instructions=payload.instructions,
         created_by=user.id,
     )
-    if assessment.status == "published":
-        assessment.published_at = now_utc()
     db.session.add(assessment)
     db.session.flush()
-    if questions:
+    if allocation_mode == "static" and questions:
         _apply_questions(assessment, questions)
         if total_marks == 0:
             assessment.total_marks = sum(q.marks for q in assessment.questions)
     audit(user.id, "assessment.create", target_type="Assessment", target_id=assessment.id, description=title)
     db.session.commit()
+
+    # If the coordinator chose to publish immediately for a dynamic assessment,
+    # allocate atomically and publish once allocation succeeds!
+    if allocation_mode == "dynamic" and initial_status == "published":
+        from app.services.question_allocation import allocate_assessment_questions
+
+        try:
+            allocate_assessment_questions(assessment.id, actor_id=user.id)
+            assessment = db.session.get(Assessment, assessment.id)
+            assessment.status = "published"
+            assessment.published_at = now_utc()
+            audit(user.id, "assessment.publish", target_type="Assessment", target_id=assessment.id)
+            db.session.commit()
+        except ApiError:
+            # Keep the assessment saved as draft with pending status so no work is lost
+            db.session.rollback()
+            raise
+    elif initial_status == "published":
+        assessment.status = "published"
+        assessment.published_at = now_utc()
+        db.session.commit()
+
     return ok(assessment_public(assessment, include_questions=True, include_answers=True), 201)
 
 
@@ -735,6 +796,35 @@ def update_assessment(assessment_id: int, data: dict = Depends(json_body), user:
         assessment.scheduled_start = parse_dt(data.get("scheduled_start"), "scheduled_start")
     if "scheduled_end" in data:
         assessment.scheduled_end = parse_dt(data.get("scheduled_end"), "scheduled_end")
+
+    # Guard against mutating questions_per_student or question_bank_id once allocated or started
+    if any(k in data for k in ("questions_per_student", "question_bank_id", "allocation_mode")):
+        from app.services.question_allocation import has_allocation_or_attempts, validate_dynamic_config
+
+        if has_allocation_or_attempts(assessment):
+            raise ApiError(
+                "Cannot change question count or question bank after allocations have been generated or attempts have started.",
+                409,
+                "allocation_locked",
+            )
+        next_mode = (data.get("allocation_mode") or assessment.allocation_mode or "static").strip().lower()
+        if next_mode == "dynamic":
+            bank, k, _ = validate_dynamic_config(
+                domain_id=assessment.domain_id,
+                assessment_type=assessment.assessment_type,
+                bank_id=data.get("question_bank_id", assessment.question_bank_id),
+                questions_per_student=data.get("questions_per_student", assessment.questions_per_student),
+            )
+            assessment.allocation_mode = "dynamic"
+            assessment.question_bank_id = bank.id
+            assessment.questions_per_student = k
+            assessment.allocation_status = "pending"
+        else:
+            assessment.allocation_mode = "static"
+            assessment.question_bank_id = None
+            assessment.questions_per_student = None
+            assessment.allocation_status = "not_required"
+
     if "status" in data and data["status"] in {"draft", "published", "scheduled", "closed"}:
         assessment.status = data["status"]
         if data["status"] == "published" and not assessment.published_at:
@@ -758,15 +848,25 @@ def update_assessment(assessment_id: int, data: dict = Depends(json_body), user:
 @router.post("/assessments/{assessment_id}/publish")
 def publish_assessment(assessment_id: int, user: User = Depends(require_roles("coordinator", "admin"))):
     assessment = _assessment_or_404(user, assessment_id)
-    if len(assessment.questions) == 0:
-        raise ApiError("Add at least one question before publishing.", 400, "empty_assessment")
-    if assessment.total_marks <= 0:
-        raise ApiError("Total marks must be greater than zero.", 400, "invalid_marks")
+    allocation_summary = None
+    if getattr(assessment, "allocation_mode", "static") == "dynamic":
+        from app.services.question_allocation import allocate_assessment_questions
+
+        allocation_summary = allocate_assessment_questions(assessment.id, actor_id=user.id)
+        assessment = db.session.get(Assessment, assessment.id)
+    else:
+        if len(assessment.questions) == 0:
+            raise ApiError("Add at least one question before publishing.", 400, "empty_assessment")
+        if assessment.total_marks <= 0:
+            raise ApiError("Total marks must be greater than zero.", 400, "invalid_marks")
     assessment.status = "published"
-    assessment.published_at = now_utc()
+    assessment.published_at = assessment.published_at or now_utc()
     audit(user.id, "assessment.publish", target_type="Assessment", target_id=assessment.id)
     db.session.commit()
-    return ok(assessment_public(assessment))
+    payload = assessment_public(assessment)
+    if allocation_summary is not None:
+        payload["allocation"] = allocation_summary
+    return ok(payload)
 
 
 @router.post("/assessments/{assessment_id}/close")
@@ -866,6 +966,16 @@ def submission_detail(attempt_id: int, user: User = Depends(require_roles("coord
         }
         for h in GradingHistory.query.filter_by(attempt_id=attempt.id).order_by(GradingHistory.created_at.desc()).all()
     ]
+    if getattr(attempt.assessment, "allocation_mode", "static") == "dynamic":
+        from app.models.question_bank import DynamicAssessmentSubmission
+        from app.fastapi.routers.question_bank import _serialize_dynamic_submission
+        from app.services.question_bank import bank_question_admin
+        from app.services.question_allocation import get_student_allocations
+
+        allocs = get_student_allocations(attempt.assessment_id, attempt.student_id)
+        detail["allocated_questions"] = [bank_question_admin(a.question) for a in allocs if a.question]
+        dyn_subs = DynamicAssessmentSubmission.query.filter_by(attempt_id=attempt.id).all()
+        detail["dynamic_submissions"] = [_serialize_dynamic_submission(s) for s in dyn_subs]
     return ok(detail)
 
 

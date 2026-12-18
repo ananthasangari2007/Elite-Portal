@@ -14,16 +14,16 @@ export type GoogleProfileInfo = {
   picture: string | null;
 };
 
+// Default Firebase Web App config (public client identifiers) with Vite env overrides.
+// Neon PostgreSQL remains the sole application database and source of truth.
 const firebaseConfig = {
-  apiKey: import.meta.env.VITE_FIREBASE_API_KEY?.trim() || "",
-  authDomain: import.meta.env.VITE_FIREBASE_AUTH_DOMAIN?.trim() || "",
-  projectId: import.meta.env.VITE_FIREBASE_PROJECT_ID?.trim() || "",
-  storageBucket: import.meta.env.VITE_FIREBASE_STORAGE_BUCKET?.trim() || "",
-  messagingSenderId: import.meta.env.VITE_FIREBASE_MESSAGING_SENDER_ID?.trim() || "",
-  appId: import.meta.env.VITE_FIREBASE_APP_ID?.trim() || "",
-  ...(import.meta.env.VITE_FIREBASE_MEASUREMENT_ID?.trim()
-    ? { measurementId: import.meta.env.VITE_FIREBASE_MEASUREMENT_ID.trim() }
-    : {}),
+  apiKey: import.meta.env.VITE_FIREBASE_API_KEY?.trim() || "AIzaSyA4Cbm7C9FtaLRvl67SOerB2VJOkbGlDTA",
+  authDomain: import.meta.env.VITE_FIREBASE_AUTH_DOMAIN?.trim() || "elite-portal-bacd9.firebaseapp.com",
+  projectId: import.meta.env.VITE_FIREBASE_PROJECT_ID?.trim() || "elite-portal-bacd9",
+  storageBucket: import.meta.env.VITE_FIREBASE_STORAGE_BUCKET?.trim() || "elite-portal-bacd9.firebasestorage.app",
+  messagingSenderId: import.meta.env.VITE_FIREBASE_MESSAGING_SENDER_ID?.trim() || "820565948818",
+  appId: import.meta.env.VITE_FIREBASE_APP_ID?.trim() || "1:820565948818:web:9905b5afac7ec2624b294b",
+  measurementId: import.meta.env.VITE_FIREBASE_MEASUREMENT_ID?.trim() || "G-1P3PNR5Y2G",
 };
 
 export function isFirebaseConfigured(): boolean {

@@ -30,6 +30,7 @@ import { formatDateTime, formatTime, humanize } from "../../lib/format";
 import { Badge, Card, Modal, PageLoader, Spinner } from "../../components/ui";
 import { useToast } from "../../components/ui/Toast";
 import SplitPane from "../../components/ui/SplitPane";
+import FullstackAssessmentPane from "../../components/student/FullstackAssessmentPane";
 import type { CodeRunResult, SampleRunResponse } from "../../components/ui/CodeWorkspace";
 import { cachedSettings } from "../../lib/preferences";
 import { DEFAULT_PROCTOR_CONFIG, ProctorFocusMonitor, type ProctorViolationEvent } from "../../lib/proctorMonitor";
@@ -331,6 +332,7 @@ export default function TakeAssessment() {
   const [submittingCode, setSubmittingCode] = useState(false);
   // Session-only list of sample runs; graded submissions live on the server.
   const [runHistory, setRunHistory] = useState<Record<number, { at: number; language: string; passed: number; total: number }[]>>({});
+  const [fullstackSubs, setFullstackSubs] = useState<Record<number, any>>({});
 
   // Layout & Editor UI state
   const [drawerTab, setDrawerTab] = useState<"testcase" | "result" | "submission" | "preview">("testcase");
@@ -393,6 +395,36 @@ export default function TakeAssessment() {
       });
       setAnswers(ansMap);
       setReviewFlags(revMap);
+
+      // Hydrate saved dynamic bank submissions if present
+      if (Array.isArray(data.dynamic_submissions) && data.dynamic_submissions.length > 0) {
+        const fsMap: Record<number, any> = {};
+        const codeMap: Record<number, string> = {};
+        const langMap: Record<number, string> = {};
+        const trMap: Record<number, any> = {};
+        data.dynamic_submissions.forEach((s: any) => {
+          if (s.submission_type === "fullstack") {
+            fsMap[s.question_id] = s;
+          } else {
+            if (s.code) codeMap[s.question_id] = s.code;
+            if (s.language) langMap[s.question_id] = s.language;
+            if (s.evaluation) {
+              trMap[s.question_id] = {
+                status: s.status,
+                passed: s.evaluation.passed_cases,
+                total: s.evaluation.total_cases,
+                marks_awarded: s.evaluation.marks_awarded,
+                results: s.evaluation.case_summary || [],
+                message: s.evaluation.feedback,
+              };
+            }
+          }
+        });
+        setFullstackSubs((prev) => ({ ...fsMap, ...prev }));
+        setCode((prev) => ({ ...codeMap, ...prev }));
+        setLanguage((prev) => ({ ...langMap, ...prev }));
+        setTestResults((prev) => ({ ...trMap, ...prev }));
+      }
     }
   }, [data]);
 
@@ -639,7 +671,12 @@ export default function TakeAssessment() {
 
   // Run student code against custom or sample input
   async function runCode(questionId: number, mode: "custom" | "samples") {
-    const qLang = language[questionId] || availableCompilers[0]?.id || "python";
+    const qObj = questions.find((q: any) => q.id === questionId);
+    const isBankQ = qObj?.source === "bank";
+    const allowedForQ = isBankQ && Array.isArray(qObj?.supported_languages) && qObj.supported_languages.length
+      ? qObj.supported_languages
+      : null;
+    const qLang = language[questionId] || (allowedForQ ? allowedForQ[0] : availableCompilers[0]?.id) || "python";
     const qCode = code[questionId] !== undefined ? code[questionId] : (STARTER_TEMPLATES[qLang] || "");
     const qInput = customInput[questionId] !== undefined ? customInput[questionId] : (current?.sample_input || "");
 
@@ -650,16 +687,21 @@ export default function TakeAssessment() {
       return next;
     });
     try {
+      const endpoint = isBankQ ? `/attempts/${attemptId}/bank-code/run` : `/attempts/${attemptId}/run-code`;
       const body = { question_id: questionId, language: qLang, code: qCode, mode, ...(mode === "custom" ? { custom_input: qInput } : {}) };
       if (mode === "samples") {
-        const res = await api.post<SampleRunResponse>(`/attempts/${attemptId}/run-code`, body);
-        setCodeOutput((prev) => ({ ...prev, [questionId]: { mode: "samples", data: res } }));
-        setRunHistory((prev) => ({
-          ...prev,
-          [questionId]: [{ at: Date.now(), language: qLang, passed: res.passed, total: res.total }, ...(prev[questionId] || [])],
-        }));
+        const res = await api.post<SampleRunResponse & { unavailable?: boolean; message?: string }>(endpoint, body);
+        if (res.unavailable) {
+          setCodeOutput((prev) => ({ ...prev, [questionId]: { error: res.message || "Code execution sandbox is unavailable." } }));
+        } else {
+          setCodeOutput((prev) => ({ ...prev, [questionId]: { mode: "samples", data: res } }));
+          setRunHistory((prev) => ({
+            ...prev,
+            [questionId]: [{ at: Date.now(), language: qLang, passed: res.passed, total: res.total }, ...(prev[questionId] || [])],
+          }));
+        }
       } else {
-        const res = await api.post<CodeRunResult>(`/attempts/${attemptId}/run-code`, body);
+        const res = await api.post<CodeRunResult>(endpoint, body);
         setCodeOutput((prev) => ({ ...prev, [questionId]: { mode: "custom", data: res } }));
       }
     } catch (err: any) {
@@ -672,19 +714,28 @@ export default function TakeAssessment() {
 
   // Submit and grade code with full test cases
   async function submitCode(questionId: number) {
-    const qLang = language[questionId] || availableCompilers[0]?.id || "python";
+    const qObj = questions.find((q: any) => q.id === questionId);
+    const isBankQ = qObj?.source === "bank";
+    const allowedForQ = isBankQ && Array.isArray(qObj?.supported_languages) && qObj.supported_languages.length
+      ? qObj.supported_languages
+      : null;
+    const qLang = language[questionId] || (allowedForQ ? allowedForQ[0] : availableCompilers[0]?.id) || "python";
     const qCode = code[questionId] !== undefined ? code[questionId] : (STARTER_TEMPLATES[qLang] || "");
 
     setSubmittingCode(true);
     try {
-      const res = await api.post<any>(`/attempts/${attemptId}/code`, {
+      const endpoint = isBankQ ? `/attempts/${attemptId}/bank-code/submit` : `/attempts/${attemptId}/code`;
+      const res = await api.post<any>(endpoint, {
         question_id: questionId,
         language: qLang,
         code: qCode,
       });
       setTestResults((prev) => ({ ...prev, [questionId]: res }));
       setDrawerTab("submission");
-      push(res.message || "Code submitted.", res.status === "passed" ? "success" : "info");
+      push(
+        res.message || "Code submitted.",
+        res.status === "passed" || res.status === "evaluated" ? "success" : "info"
+      );
     } catch (err: any) {
       push(err.message || "Failed to submit code.", "error");
     } finally {
@@ -779,7 +830,10 @@ export default function TakeAssessment() {
   }
 
   // Answer statistics
-  const answeredCount = Object.keys(answers).length + Object.keys(code).filter((k) => (code[Number(k)] || "").trim().length > 0).length;
+  const answeredCount =
+    Object.keys(answers).length +
+    Object.keys(fullstackSubs).length +
+    Object.keys(code).filter((k) => (code[Number(k)] || "").trim().length > 0).length;
   const reviewCount = Object.values(reviewFlags).filter(Boolean).length;
   const unansweredCount = Math.max(0, questions.length - answeredCount);
   const skippedCount = Object.keys(visitedQuestions).filter(
@@ -941,7 +995,12 @@ export default function TakeAssessment() {
   }
 
   const timeLow = remaining != null && remaining <= 300; // <= 5 minutes
-  const currentLang = (current && language[current.id]) || availableCompilers[0]?.id || "python";
+  const isBankQuestion = current?.source === "bank";
+  const isFullstackQuestion = current?.question_type === "fullstack";
+  const effectiveCompilers = isBankQuestion && Array.isArray(current?.supported_languages) && current.supported_languages.length
+    ? ALL_COMPILERS.filter((c) => current.supported_languages.includes(c.id))
+    : availableCompilers;
+  const currentLang = (current && language[current.id]) || effectiveCompilers[0]?.id || "python";
   const currentCompilerObj = ALL_COMPILERS.find((c) => c.id === currentLang) || ALL_COMPILERS[0];
   const currentQCode = current ? (code[current.id] !== undefined ? code[current.id] : STARTER_TEMPLATES[currentLang] || "") : "";
   const currentOutput = current ? codeOutput[current.id] : null;
@@ -951,9 +1010,9 @@ export default function TakeAssessment() {
   const editorSettings = cachedSettings();
 
   // Group available compilers by columns for the LeetCode-style dropdown (Image 5)
-  const col1Compilers = availableCompilers.filter((c) => c.column === 1);
-  const col2Compilers = availableCompilers.filter((c) => c.column === 2);
-  const col3Compilers = availableCompilers.filter((c) => c.column === 3);
+  const col1Compilers = effectiveCompilers.filter((c) => c.column === 1);
+  const col2Compilers = effectiveCompilers.filter((c) => c.column === 2);
+  const col3Compilers = effectiveCompilers.filter((c) => c.column === 3);
 
   // Capture phase so the event is stopped before CodeMirror's own clipboard handlers run.
   const blockClipboard = (e: SyntheticEvent) => {
@@ -1059,8 +1118,18 @@ export default function TakeAssessment() {
 
       {/* ── Main Workspace Body ────────────────────────────────────────── */}
       <div className="flex-1 flex overflow-hidden relative">
-        {/* If Coding Question: Render Dual-Pane LeetCode Interface (Images 2, 3, 4) */}
-        {isCodingQuestion ? (
+        {isFullstackQuestion && current ? (
+          <FullstackAssessmentPane
+            attemptId={attemptId}
+            question={current}
+            index={idx}
+            total={questions.length}
+            initialSubmission={fullstackSubs[current.id]}
+            onSaved={(qid, sub) => setFullstackSubs((prev) => ({ ...prev, [qid]: sub }))}
+            onPrev={() => setIdx((i) => Math.max(0, i - 1))}
+            onNext={saveAndNext}
+          />
+        ) : isCodingQuestion ? (
           <SplitPane
             initialLeftPct={45}
             className="flex-1 overflow-y-auto lg:overflow-hidden [&>[role=separator]]:bg-slate-800"
@@ -1112,8 +1181,18 @@ export default function TakeAssessment() {
               <div className="flex-1 overflow-y-auto p-5 space-y-6">
                 {leftTab === "description" ? (
                 <>
-                {/* Problem Statement Header matching Image 3 style */}
+                {/* Problem Statement Header */}
                 <div>
+                  {current.title && (
+                    <div className="mb-3 flex flex-wrap items-center gap-2">
+                      <h2 className="text-lg font-bold text-white">{current.title}</h2>
+                      {current.difficulty && (
+                        <span className="rounded bg-slate-800 px-2 py-0.5 text-[10px] font-bold uppercase text-amber-300 border border-slate-700">
+                          {current.difficulty}
+                        </span>
+                      )}
+                    </div>
+                  )}
                   <h2 className="text-base font-bold text-[#f87171] tracking-tight mb-2">
                     Problem Statement
                   </h2>
@@ -1121,6 +1200,20 @@ export default function TakeAssessment() {
                     {current.question_text}
                   </div>
                 </div>
+
+                {current.input_format && (
+                  <div className="rounded-xl bg-[#161a24] p-4 border border-slate-800">
+                    <h3 className="text-xs font-bold text-sky-400 uppercase tracking-wider mb-1.5">Input Format</h3>
+                    <p className="text-xs text-slate-300 whitespace-pre-wrap">{current.input_format}</p>
+                  </div>
+                )}
+
+                {current.output_format && (
+                  <div className="rounded-xl bg-[#161a24] p-4 border border-slate-800">
+                    <h3 className="text-xs font-bold text-emerald-400 uppercase tracking-wider mb-1.5">Output Format</h3>
+                    <p className="text-xs text-slate-300 whitespace-pre-wrap">{current.output_format}</p>
+                  </div>
+                )}
 
                 {/* Constraints */}
                 {current.constraints && (
@@ -1174,6 +1267,19 @@ export default function TakeAssessment() {
                         </div>
                       </div>
                     )}
+
+                    {current.explanation && (
+                      <div className="rounded-xl bg-[#161a24] p-3.5 border border-slate-800">
+                        <h3 className="text-[11px] font-bold text-slate-400 uppercase tracking-wider mb-1">Explanation</h3>
+                        <p className="text-xs text-slate-300 whitespace-pre-wrap">{current.explanation}</p>
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {isBankQuestion && data?.evaluator && !data.evaluator.available && (
+                  <div className="rounded-xl border border-amber-600/40 bg-amber-950/30 p-3 text-xs text-amber-200">
+                    <strong>Note:</strong> {data.evaluator.message}
                   </div>
                 )}
                 </>
@@ -1480,14 +1586,27 @@ export default function TakeAssessment() {
                         {(currentTestRes.results || []).map((tc: any) => (
                           <div key={tc.case_number} className="flex items-center justify-between rounded-lg border border-slate-800 bg-[#161a24] px-3 py-2">
                             <span className="inline-flex items-center gap-1.5">
-                              {tc.passed ? <CheckCircle2 className="h-3.5 w-3.5 text-emerald-400" /> : <XCircle className="h-3.5 w-3.5 text-rose-400" />}
-                              Test Case #{tc.case_number} {tc.input === "<Hidden>" ? "(Hidden)" : "(Public)"}
+                              {tc.passed === true ? (
+                                <CheckCircle2 className="h-3.5 w-3.5 text-emerald-400" />
+                              ) : tc.passed === false ? (
+                                <XCircle className="h-3.5 w-3.5 text-rose-400" />
+                              ) : (
+                                <AlertCircle className="h-3.5 w-3.5 text-amber-400" />
+                              )}
+                              Test Case #{tc.case_number} {tc.is_hidden || tc.input === "<Hidden>" ? "(Hidden)" : "(Public)"}
                             </span>
-                            <span className={tc.passed ? "text-emerald-400" : "text-rose-400"}>
-                              {tc.passed ? `PASSED (${tc.execution_time_ms} ms)` : "FAILED"}
+                            <span className={tc.passed === true ? "text-emerald-400" : tc.passed === false ? "text-rose-400" : "text-amber-300"}>
+                              {tc.passed === true
+                                ? `PASSED (${tc.execution_time_ms} ms)`
+                                : tc.passed === false
+                                ? "FAILED"
+                                : humanize(tc.status || "pending")}
                             </span>
                           </div>
                         ))}
+                        {currentTestRes.message && (
+                          <p className="text-[11px] text-slate-400 pt-1">{currentTestRes.message}</p>
+                        )}
                       </div>
                     )
                   )}

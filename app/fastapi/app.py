@@ -34,6 +34,7 @@ from app.fastapi.routers.faculty import router as faculty_router
 from app.fastapi.routers.admin import router as admin_router
 from app.fastapi.routers.slots import router as slots_router
 from app.fastapi.routers.admin_students import router as admin_students_router
+from app.fastapi.routers.question_bank import router as question_bank_router
 
 logging.basicConfig(
     level=os.getenv("LOG_LEVEL", "INFO").upper(),
@@ -218,6 +219,7 @@ def create_app() -> FastAPI:
     app.include_router(admin_router)
     app.include_router(slots_router)
     app.include_router(admin_students_router)
+    app.include_router(question_bank_router)
 
     # Uploaded files are served only through GET /api/v1/files/{key}, which enforces
     # ownership/role checks. (A public /uploads mount previously bypassed those checks.)

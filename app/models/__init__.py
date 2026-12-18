@@ -52,9 +52,21 @@ from app.models.practice import (
 )
 from app.models.preference import UserPreference
 from app.models.slot import ExamSlot, SlotBooking
+from app.models.question_bank import (
+    AssessmentQuestionBank,
+    BankQuestion,
+    AssessmentHiddenTestCase,
+    AssessmentQuestionAsset,
+    StudentQuestionAllocation,
+    DynamicAssessmentSubmission,
+    AssessmentEvaluationResult,
+)
 
 __all__ = [
     "UserPreference", "ExamSlot", "SlotBooking",
+    "AssessmentQuestionBank", "BankQuestion", "AssessmentHiddenTestCase",
+    "AssessmentQuestionAsset", "StudentQuestionAllocation",
+    "DynamicAssessmentSubmission", "AssessmentEvaluationResult",
     "User", "PasswordResetToken", "StudentEmailAuthorization",
     "Task", "PointTransaction", "PointRule", "Submission",
     "SupportMessage", "EliteSprintBid", "EliteSprintSession",
