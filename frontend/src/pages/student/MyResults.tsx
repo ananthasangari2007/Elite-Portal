@@ -427,7 +427,7 @@ export default function MyResults() {
                     {item.can_view_detail ? (
                       <Link
                         to={`/student/results/${item.attempt_id}`}
-                        className="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 px-3.5 py-2 text-xs font-medium text-white transition hover:bg-slate-800"
+                        className="inline-flex items-center gap-1.5 rounded-lg bg-brand-600 px-3.5 py-2 text-xs font-medium text-white shadow-sm transition hover:bg-brand-700"
                       >
                         View result
                         <ArrowRight className="h-3.5 w-3.5" />

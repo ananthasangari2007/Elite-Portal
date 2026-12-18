@@ -354,22 +354,36 @@ def my_domains(user: User = Depends(require_roles("student"))):
     domains = enrolled_domains(user.id)
     all_domains = Domain.query.filter_by(is_active=True).order_by(Domain.is_compulsory.desc(), Domain.name).all()
     max_optional = int(getattr(Config, "MAX_OPTIONAL_DOMAINS", 2))
+    compulsory_ids = {d.id for d in all_domains if d.is_compulsory}
+    enrolled_optional = {d.id for d in domains if d.id not in compulsory_ids}
+    is_locked = bool(getattr(user, "domain_selection_completed", False)) or bool(enrolled_optional)
     return ok(
         {
             "enrolled": _enrolled_domain_items(user.id, domains),
             "available": [domain_public(d) for d in all_domains if d.id not in {x.id for x in domains}],
             "max_optional": max_optional,
+            "domain_selection_completed": is_locked,
+            "is_locked": is_locked,
         }
     )
 
 
 @router.post("/student/domains")
 def select_domains(payload: SelectDomainsPayload, user: User = Depends(require_roles("student"))):
-    requested = payload.domain_ids or []
-    try:
-        requested_ids = {int(x) for x in requested}
-    except (TypeError, ValueError):
-        raise ApiError("Domain selections must be numeric IDs.", 400, "invalid_domains")
+    requested = payload.domain_ids
+    if requested is None:
+        requested = []
+    if not isinstance(requested, list):
+        raise ApiError("Domain selections must be a list of domain IDs.", 400, "invalid_domains")
+
+    requested_ids: set[int] = set()
+    for x in requested:
+        if isinstance(x, bool):
+            raise ApiError("Domain selections must be numeric IDs.", 400, "invalid_domains")
+        try:
+            requested_ids.add(int(x))
+        except (TypeError, ValueError):
+            raise ApiError("Domain selections must be numeric IDs.", 400, "invalid_domains")
 
     if requested_ids:
         selected = Domain.query.filter(
@@ -388,24 +402,36 @@ def select_domains(payload: SelectDomainsPayload, user: User = Depends(require_r
     max_optional = int(getattr(Config, "MAX_OPTIONAL_DOMAINS", 2))
     optional_ids = desired_ids - compulsory
     if len(optional_ids) > max_optional:
-        raise ApiError(f"You may select at most {max_optional} optional primary domains.", 400, "too_many_optional")
+        raise ApiError(f"You may select at most {max_optional} optional domains.", 400, "too_many_optional")
 
     now = now_utc()
     existing = StudentDomainEnrollment.query.filter_by(student_id=user.id).all()
     existing_active = {e.domain_id for e in existing if e.is_active}
     existing_optional = existing_active - compulsory
+    is_locked = bool(getattr(user, "domain_selection_completed", False)) or bool(existing_optional)
 
-    if existing_active and existing_optional != optional_ids:
-        domains = Domain.query.filter(Domain.id.in_(desired_ids)).all()
-        allows_change = any(
-            d.domain_change_allowed_until and d.domain_change_allowed_until >= now for d in domains
-        )
-        if not allows_change:
+    if is_locked:
+        if desired_ids != existing_active:
             raise ApiError(
-                "Domain changes are closed for this batch. Contact an administrator to authorize a change.",
+                "Your domain selection is finalized and cannot be changed.",
                 403,
                 "domain_change_locked",
             )
+        if not user.domain_selection_completed:
+            user.domain_selection_completed = True
+            db.session.commit()
+        enrolled_list = enrolled_domains(user.id)
+        all_domains = Domain.query.filter_by(is_active=True).order_by(Domain.is_compulsory.desc(), Domain.name).all()
+        return ok(
+            {
+                "message": "Your domain selection is finalized and cannot be changed.",
+                "domain_selection_completed": True,
+                "is_locked": True,
+                "max_optional": max_optional,
+                "enrolled": _enrolled_domain_items(user.id, enrolled_list),
+                "available": [domain_public(d) for d in all_domains if d.id not in {x.id for x in enrolled_list}],
+            }
+        )
 
     try:
         for domain_id in desired_ids:
@@ -420,15 +446,22 @@ def select_domains(payload: SelectDomainsPayload, user: User = Depends(require_r
             if row.domain_id not in desired_ids:
                 row.is_active = False
 
+        user.domain_selection_completed = True
         db.session.commit()
     except SQLAlchemyError as exc:
         db.session.rollback()
         raise ApiError("Unable to save your domain selection. Please try again.", 503, "save_failed") from exc
 
+    enrolled_list = enrolled_domains(user.id)
+    all_domains = Domain.query.filter_by(is_active=True).order_by(Domain.is_compulsory.desc(), Domain.name).all()
     return ok(
         {
-            "message": "Domain selection saved.",
-            "enrolled": _enrolled_domain_items(user.id, enrolled_domains(user.id)),
+            "message": "Domain selection saved and finalized.",
+            "domain_selection_completed": True,
+            "is_locked": True,
+            "max_optional": max_optional,
+            "enrolled": _enrolled_domain_items(user.id, enrolled_list),
+            "available": [domain_public(d) for d in all_domains if d.id not in {x.id for x in enrolled_list}],
         }
     )
 

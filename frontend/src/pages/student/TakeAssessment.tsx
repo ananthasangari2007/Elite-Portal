@@ -26,7 +26,7 @@ import clsx from "clsx";
 import { api } from "../../lib/api";
 import { useApi, invalidateCache } from "../../lib/hooks";
 import { useAuth } from "../../lib/auth";
-import { formatDateTime, humanize } from "../../lib/format";
+import { formatDateTime, formatTime, humanize } from "../../lib/format";
 import { Badge, Card, Modal, PageLoader, Spinner } from "../../components/ui";
 import { useToast } from "../../components/ui/Toast";
 import SplitPane from "../../components/ui/SplitPane";
@@ -1115,7 +1115,7 @@ export default function TakeAssessment() {
                           {h.passed === h.total ? "Accepted" : "Wrong Answer"} ({h.passed}/{h.total})
                         </span>
                         <span className="text-slate-400">
-                          {ALL_COMPILERS.find((c) => c.id === h.language)?.label || h.language} · {new Date(h.at).toLocaleTimeString()}
+                          {ALL_COMPILERS.find((c) => c.id === h.language)?.label || h.language} · {formatTime(h.at)}
                         </span>
                       </li>
                     ))}

@@ -1,11 +1,13 @@
 import { useEffect, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 import {
+  AlertCircle,
   ArrowRight,
   BookOpen,
   Check,
   CheckCircle2,
   Compass,
+  Info,
   Layers,
   Lock,
   Play,
@@ -63,6 +65,8 @@ interface MyDomainsPayload {
   enrolled: EnrolledDomain[];
   available: DomainItem[];
   max_optional: number;
+  domain_selection_completed?: boolean;
+  is_locked?: boolean;
 }
 
 function safeHexColor(color: string | null | undefined): string | undefined {
@@ -138,10 +142,20 @@ export default function MyDomains() {
   const [manageOpen, setManageOpen] = useState(false);
   const [selected, setSelected] = useState<number[]>([]);
   const [busy, setBusy] = useState(false);
+  const [modalError, setModalError] = useState<string | null>(null);
 
   const enrolled = data?.enrolled || [];
   const available = data?.available || [];
-  const allDomains = useMemo(() => [...enrolled, ...available], [enrolled, available]);
+  const allDomains = useMemo(() => {
+    const byId = new Map<number, DomainItem>();
+    for (const d of [...enrolled, ...available]) {
+      if (!byId.has(d.id)) byId.set(d.id, d);
+    }
+    return Array.from(byId.values()).sort((a, b) => {
+      if (a.is_compulsory !== b.is_compulsory) return a.is_compulsory ? -1 : 1;
+      return a.name.localeCompare(b.name);
+    });
+  }, [enrolled, available]);
 
   const compulsoryIds = useMemo(
     () => new Set(allDomains.filter((d) => d.is_compulsory).map((d) => d.id)),
@@ -171,7 +185,12 @@ export default function MyDomains() {
   }
 
   const maxOptional = data.max_optional ?? 2;
+  const isLocked = Boolean(data.is_locked ?? data.domain_selection_completed);
+  const mandatoryTotal = compulsoryIds.size;
+  const mandatorySelected = selected.filter((id) => compulsoryIds.has(id)).length;
   const optionalSelected = selected.filter((id) => !compulsoryIds.has(id));
+  const totalLimit = mandatoryTotal + maxOptional;
+  const totalSelected = mandatorySelected + optionalSelected.length;
   const atLimit = optionalSelected.length >= maxOptional;
 
   const featured =
@@ -188,31 +207,52 @@ export default function MyDomains() {
     const enrolledIds = enrolled.map((d) => d.id);
     const compulsoryList = allDomains.filter((d) => d.is_compulsory).map((d) => d.id);
     setSelected(Array.from(new Set([...enrolledIds, ...compulsoryList])));
+    setModalError(null);
     setManageOpen(true);
   }
 
   function toggle(id: number) {
-    if (compulsoryIds.has(id)) return;
+    if (isLocked || compulsoryIds.has(id)) return;
+    setModalError(null);
     setSelected((prev) => {
-      if (prev.includes(id)) return prev.filter((x) => x !== id);
-      if (optionalSelected.length >= maxOptional) {
+      const uniquePrev = Array.from(new Set(prev));
+      if (uniquePrev.includes(id)) return uniquePrev.filter((x) => x !== id);
+      const currentOptionalCount = uniquePrev.filter((x) => !compulsoryIds.has(x)).length;
+      if (currentOptionalCount >= maxOptional) {
         push(`You may select at most ${maxOptional} optional domains.`, "info");
-        return prev;
+        return uniquePrev;
       }
-      return [...prev, id];
+      return [...uniquePrev, id];
     });
   }
 
   async function saveSelection() {
+    if (isLocked) {
+      setModalError("Your domain selection is finalized and cannot be changed.");
+      return;
+    }
+
+    const payloadIds = Array.from(new Set([...selected, ...Array.from(compulsoryIds)]));
+    const optionalCount = payloadIds.filter((id) => !compulsoryIds.has(id)).length;
+    if (optionalCount > maxOptional) {
+      const msg = `You may select at most ${maxOptional} optional domains.`;
+      setModalError(msg);
+      push(msg, "error");
+      return;
+    }
+
     setBusy(true);
+    setModalError(null);
     try {
-      await api.post("/student/domains", { domain_ids: selected });
+      await api.post("/student/domains", { domain_ids: payloadIds });
       invalidateCache("/student");
       await reload();
       setManageOpen(false);
-      push("Domain selection saved.", "success");
+      push("Domain selection saved and finalized.", "success");
     } catch (err) {
-      push(err instanceof ApiError ? err.message : "Could not save domain selection.", "error");
+      const msg = err instanceof ApiError ? err.message : "Could not save domain selection.";
+      setModalError(msg);
+      push(msg, "error");
     } finally {
       setBusy(false);
     }
@@ -231,14 +271,33 @@ export default function MyDomains() {
         subtitle="The domains you are enrolled in, and how far you have come in each."
         actions={
           <button type="button" className="btn-secondary" onClick={openManageModal}>
-            <Compass className="h-4 w-4" />
+            {isLocked ? <Lock className="h-4 w-4" /> : <Compass className="h-4 w-4" />}
             Manage domains
           </button>
         }
       />
 
+      {!isLocked && (
+        <div className="flex flex-col gap-3 rounded-2xl border border-brand-200 bg-brand-50/70 p-4 sm:flex-row sm:items-center sm:justify-between">
+          <div className="flex items-start gap-3">
+            <div className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-brand-600 text-white">
+              <Compass className="h-4 w-4" />
+            </div>
+            <div>
+              <p className="text-sm font-semibold text-slate-900">Complete your domain selection</p>
+              <p className="text-xs text-slate-600">
+                DSA is compulsory. Select up to {maxOptional} additional domains. Once saved, your selection is permanently locked.
+              </p>
+            </div>
+          </div>
+          <button type="button" className="btn-primary shrink-0" onClick={openManageModal}>
+            Select domains
+          </button>
+        </div>
+      )}
+
       {/* Continue-learning Hero + Stats Strip */}
-      <section className="overflow-hidden rounded-2xl bg-gradient-to-br from-slate-900 via-brand-900 to-indigo-950 text-white shadow-soft">
+      <section className="overflow-hidden rounded-2xl student-hero">
         {featured ? (
           <div className="grid gap-6 p-5 sm:p-7 md:grid-cols-12 md:items-center">
             <div className="min-w-0 space-y-4 md:col-span-8">
@@ -286,7 +345,7 @@ export default function MyDomains() {
                 </div>
                 <Link
                   to={featuredHref}
-                  className="inline-flex shrink-0 items-center justify-center gap-2 rounded-xl bg-white px-4 py-2.5 text-sm font-semibold text-slate-900 shadow-sm transition hover:bg-indigo-50"
+                  className="inline-flex shrink-0 items-center justify-center gap-2 rounded-xl bg-white px-4 py-2.5 text-sm font-semibold text-brand-700 shadow-sm transition hover:bg-indigo-50"
                 >
                   {featured.progress.next_day ? "Continue domain" : "Review path"}
                   <ArrowRight className="h-4 w-4" />
@@ -333,7 +392,7 @@ export default function MyDomains() {
         )}
 
         {/* Stats Strip */}
-        <div className="grid grid-cols-2 divide-y divide-white/10 border-t border-white/10 bg-slate-950/35 sm:grid-cols-4 sm:divide-x sm:divide-y-0">
+        <div className="grid grid-cols-2 divide-y divide-white/15 border-t border-white/15 bg-brand-900/35 sm:grid-cols-4 sm:divide-x sm:divide-y-0">
           <div className="flex items-center gap-3 p-4 sm:px-5">
             <ProgressRing percent={averageProgress} size={44} strokeWidth={4} dark />
             <div className="min-w-0">
@@ -404,7 +463,7 @@ export default function MyDomains() {
 
             return (
               <div key={d.id} className="card flex min-w-0 flex-col overflow-hidden">
-                <div className="relative flex h-32 items-center justify-center bg-gradient-to-br from-slate-900 via-slate-800 to-brand-950 p-4">
+                <div className="relative flex h-32 items-center justify-center student-card-banner p-4">
                   <span className="absolute left-3.5 top-3.5 rounded-full bg-white/15 px-2.5 py-0.5 text-[11px] font-semibold text-white backdrop-blur-sm">
                     {d.code}
                   </span>
@@ -421,7 +480,7 @@ export default function MyDomains() {
                   >
                     {d.code.slice(0, 3)}
                   </div>
-                  <span className="absolute bottom-3 left-3.5 rounded-full bg-slate-950/60 px-2.5 py-0.5 text-[11px] font-medium text-indigo-100">
+                  <span className="absolute bottom-3 left-3.5 rounded-full bg-brand-900/55 px-2.5 py-0.5 text-[11px] font-medium text-white">
                     {d.progress.published_days}{" "}
                     {d.progress.published_days === 1 ? "day" : "days"}
                   </span>
@@ -490,15 +549,32 @@ export default function MyDomains() {
         open={manageOpen}
         onClose={() => !busy && setManageOpen(false)}
         title="Manage domains"
-        subtitle={`DSA is compulsory. Select up to ${maxOptional} optional domains.`}
+        subtitle={
+          isLocked
+            ? "Your domain selection is finalized and cannot be changed."
+            : `DSA is compulsory. Select up to ${maxOptional} additional domains.`
+        }
         size="lg"
         footer={
           <>
-            <div className="mr-auto text-xs text-slate-500">
-              Selected: <span className="font-semibold text-slate-700">{selected.length}</span> ·
-              Optional:{" "}
-              <span className="font-semibold text-slate-700">
-                {optionalSelected.length}/{maxOptional}
+            <div className="mr-auto flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-slate-500">
+              <span>
+                Mandatory:{" "}
+                <span className="font-semibold text-slate-700">
+                  {mandatorySelected}/{mandatoryTotal}
+                </span>
+              </span>
+              <span>
+                Optional:{" "}
+                <span className="font-semibold text-slate-700">
+                  {optionalSelected.length}/{maxOptional}
+                </span>
+              </span>
+              <span>
+                Total selected:{" "}
+                <span className="font-semibold text-slate-700">
+                  {totalSelected}/{totalLimit}
+                </span>
               </span>
             </div>
             <button
@@ -507,72 +583,106 @@ export default function MyDomains() {
               onClick={() => setManageOpen(false)}
               disabled={busy}
             >
-              Cancel
+              {isLocked ? "Close" : "Cancel"}
             </button>
-            <button
-              type="button"
-              className="btn-primary"
-              onClick={saveSelection}
-              disabled={busy}
-            >
-              <Save className="h-4 w-4" />
-              {busy ? "Saving..." : "Save selection"}
-            </button>
+            {!isLocked && (
+              <button
+                type="button"
+                className="btn-primary"
+                onClick={saveSelection}
+                disabled={busy}
+              >
+                <Save className="h-4 w-4" />
+                {busy ? "Saving..." : "Save selection"}
+              </button>
+            )}
           </>
         }
       >
-        <div className="grid gap-3 sm:grid-cols-2">
-          {allDomains.map((d) => {
-            const isSelected = selected.includes(d.id);
-            const isCompulsory = compulsoryIds.has(d.id);
-            const disabled = isCompulsory || (!isSelected && atLimit);
+        <div className="space-y-4">
+          {isLocked ? (
+            <div className="flex items-start gap-2.5 rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-xs text-slate-700">
+              <Lock className="mt-0.5 h-4 w-4 shrink-0 text-brand-600" />
+              <span>Your domain selection is finalized and cannot be changed.</span>
+            </div>
+          ) : (
+            atLimit && (
+              <div className="flex items-start gap-2.5 rounded-xl border border-brand-200 bg-brand-50/70 px-3.5 py-2.5 text-xs text-brand-900">
+                <Info className="mt-0.5 h-4 w-4 shrink-0 text-brand-600" />
+                <span>
+                  Maximum of {maxOptional} optional domains selected. Additional options are disabled unless you deselect one first.
+                </span>
+              </div>
+            )
+          )}
 
-            return (
-              <button
-                key={d.id}
-                type="button"
-                onClick={() => toggle(d.id)}
-                disabled={disabled}
-                aria-pressed={isSelected}
-                className={clsx(
-                  "flex flex-col rounded-xl border p-4 text-left transition",
-                  isSelected
-                    ? "border-brand-500 bg-brand-50/40 ring-2 ring-brand-500/20"
-                    : "border-slate-200 bg-white hover:border-brand-200",
-                  disabled && !isSelected && "cursor-not-allowed opacity-55"
-                )}
-              >
-                <div className="flex w-full items-start justify-between gap-2">
-                  <div
-                    className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-brand-600 text-xs font-bold text-white"
-                    style={
-                      safeHexColor(d.color)
-                        ? { backgroundColor: safeHexColor(d.color) }
-                        : undefined
-                    }
-                  >
-                    {d.code.slice(0, 3)}
+          {modalError && (
+            <div className="flex items-start gap-2.5 rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs text-rose-700">
+              <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+              <span>{modalError}</span>
+            </div>
+          )}
+
+          <div className="grid gap-3 sm:grid-cols-2">
+            {allDomains.map((d) => {
+              const isSelected = selected.includes(d.id);
+              const isCompulsory = compulsoryIds.has(d.id);
+              const disabled = isLocked || isCompulsory || (!isSelected && atLimit);
+
+              return (
+                <button
+                  key={d.id}
+                  type="button"
+                  onClick={() => toggle(d.id)}
+                  disabled={disabled}
+                  aria-pressed={isSelected}
+                  className={clsx(
+                    "flex flex-col rounded-xl border p-4 text-left transition",
+                    isSelected
+                      ? "border-brand-500 bg-brand-50/40 ring-2 ring-brand-500/20"
+                      : "border-slate-200 bg-white",
+                    !disabled && !isSelected && "hover:border-brand-200",
+                    disabled && !isSelected && "cursor-not-allowed opacity-55",
+                    isLocked && isSelected && "cursor-default"
+                  )}
+                >
+                  <div className="flex w-full items-start justify-between gap-2">
+                    <div
+                      className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-brand-600 text-xs font-bold text-white"
+                      style={
+                        safeHexColor(d.color)
+                          ? { backgroundColor: safeHexColor(d.color) }
+                          : undefined
+                      }
+                    >
+                      {d.code.slice(0, 3)}
+                    </div>
+                    <div className="flex items-center gap-1.5">
+                      {isCompulsory && (
+                        <Badge tone="slate">
+                          <Lock className="h-3 w-3" /> Compulsory
+                        </Badge>
+                      )}
+                      {isLocked && isSelected && !isCompulsory && (
+                        <Badge tone="blue">
+                          <Lock className="h-3 w-3" /> Finalized
+                        </Badge>
+                      )}
+                      {isSelected && (
+                        <span className="flex h-6 w-6 items-center justify-center rounded-full bg-brand-600 text-white">
+                          <Check className="h-3.5 w-3.5" />
+                        </span>
+                      )}
+                    </div>
                   </div>
-                  <div className="flex items-center gap-1.5">
-                    {isCompulsory && (
-                      <Badge tone="slate">
-                        <Lock className="h-3 w-3" /> Compulsory
-                      </Badge>
-                    )}
-                    {isSelected && (
-                      <span className="flex h-6 w-6 items-center justify-center rounded-full bg-brand-600 text-white">
-                        <Check className="h-3.5 w-3.5" />
-                      </span>
-                    )}
-                  </div>
-                </div>
-                <p className="mt-3 text-sm font-semibold text-slate-900">{d.name}</p>
-                {d.description && (
-                  <p className="mt-1 line-clamp-2 text-xs text-slate-500">{d.description}</p>
-                )}
-              </button>
-            );
-          })}
+                  <p className="mt-3 text-sm font-semibold text-slate-900">{d.name}</p>
+                  {d.description && (
+                    <p className="mt-1 line-clamp-2 text-xs text-slate-500">{d.description}</p>
+                  )}
+                </button>
+              );
+            })}
+          </div>
         </div>
       </Modal>
     </div>

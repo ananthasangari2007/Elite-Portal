@@ -156,7 +156,7 @@ export const ROLE_META: Record<Role, { label: string; icon: any; color: string; 
   student: {
     label: "Student",
     icon: GraduationCap,
-    color: "#4f46e5",
+    color: "#5045E6",
     blurb: "Access your learning path, assessments, daily tasks and rewards.",
   },
   coordinator: {
