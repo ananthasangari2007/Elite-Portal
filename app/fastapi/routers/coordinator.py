@@ -56,6 +56,7 @@ from app.services.portal import (
     domain_ids_for,
     domain_progress,
     find_ledger_entry,
+    ist_day_bounds_utc,
     notify,
     now_utc,
     points_breakdown,
@@ -599,10 +600,10 @@ def submissions(
     if date:
         try:
             day = datetime.fromisoformat(date).date()
-            start = datetime.combine(day, datetime.min.time())
+            start, end = ist_day_bounds_utc(day)
             query = query.filter(
                 AssessmentAttempt.submitted_at >= start,
-                AssessmentAttempt.submitted_at < start + timedelta(days=1),
+                AssessmentAttempt.submitted_at < end,
             )
         except ValueError:
             raise ApiError("Invalid date filter.", 400, "invalid_date")

@@ -2,7 +2,7 @@ import { useState } from "react";
 import { CalendarClock, Pencil, Plus, Target } from "lucide-react";
 import { api } from "../../lib/api";
 import { useApi } from "../../lib/hooks";
-import { formatDateTime, humanize } from "../../lib/format";
+import { formatDateTime, fromIstInput, humanize, toIstInput } from "../../lib/format";
 import { Badge, Card, EmptyState, ErrorState, Field, Modal, PageHeader, Pagination, PageLoader, Spinner, StatusBadge } from "../../components/ui";
 import { useToast } from "../../components/ui/Toast";
 
@@ -114,14 +114,6 @@ export default function AdminTasks() {
   );
 }
 
-function toLocalInput(value?: string | null): string {
-  if (!value) return "";
-  const d = new Date(value);
-  if (Number.isNaN(d.getTime())) return "";
-  const pad = (n: number) => String(n).padStart(2, "0");
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
-}
-
 function TaskForm({ task, onClose, onSaved }: { task?: any; onClose: () => void; onSaved: () => void }) {
   const editing = !!task;
   const { data: domains } = useApi<any[]>("/domains");
@@ -135,8 +127,8 @@ function TaskForm({ task, onClose, onSaved }: { task?: any; onClose: () => void;
     potential_points: task?.potential_points ?? 100,
     allowed_evidence_formats: task?.allowed_evidence_formats || ["pdf", "image", "zip", "link"],
     status: task?.status || "draft",
-    due_date: toLocalInput(task?.due_date),
-    publish_at: toLocalInput(task?.publish_at),
+    due_date: toIstInput(task?.due_date),
+    publish_at: toIstInput(task?.publish_at),
   });
   const [busy, setBusy] = useState(false);
 
@@ -162,8 +154,8 @@ function TaskForm({ task, onClose, onSaved }: { task?: any; onClose: () => void;
         potential_points: Number(form.potential_points) || 0,
         allowed_evidence_formats: form.allowed_evidence_formats,
         status: form.status,
-        due_date: form.due_date ? new Date(form.due_date).toISOString() : null,
-        publish_at: form.publish_at ? new Date(form.publish_at).toISOString() : null,
+        due_date: fromIstInput(form.due_date),
+        publish_at: fromIstInput(form.publish_at),
       };
       if (editing) await api.patch(`/admin/tasks/${task.id}`, payload);
       else await api.post("/admin/tasks", payload);

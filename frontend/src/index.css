@@ -73,6 +73,12 @@
   .sidebar-link-active {
     @apply bg-brand-600 text-white hover:bg-brand-700 hover:text-white shadow-sm;
   }
+  .student-hero {
+    @apply bg-gradient-to-br from-brand-500 via-brand-600 to-brand-700 text-white shadow-soft;
+  }
+  .student-card-banner {
+    @apply bg-gradient-to-br from-brand-500 via-brand-600 to-brand-700 text-white;
+  }
 }
 
 .scrollbar-thin::-webkit-scrollbar { width: 6px; height: 6px; }
@@ -91,10 +97,10 @@
 
 @keyframes pulseGlow {
   0%, 100% {
-    box-shadow: 0 0 20px rgba(99, 102, 241, 0.3);
+    box-shadow: 0 0 20px rgba(80, 69, 230, 0.3);
   }
   50% {
-    box-shadow: 0 0 35px rgba(99, 102, 241, 0.6);
+    box-shadow: 0 0 35px rgba(80, 69, 230, 0.6);
   }
 }
 

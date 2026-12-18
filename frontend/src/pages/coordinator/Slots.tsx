@@ -2,7 +2,7 @@ import { useState } from "react";
 import { CalendarClock, Plus, Users } from "lucide-react";
 import { useApi } from "../../lib/hooks";
 import { api } from "../../lib/api";
-import { formatDateTime, humanize } from "../../lib/format";
+import { formatDateTime, fromIstInput, humanize } from "../../lib/format";
 import { Badge, Card, EmptyState, Field, Modal, PageHeader, PageLoader } from "../../components/ui";
 import { useToast } from "../../components/ui/Toast";
 
@@ -41,11 +41,10 @@ export default function CoordinatorSlots() {
   async function create() {
     setBusy(true);
     try {
-      // datetime-local has no zone; sending the ISO of the local time keeps what the coordinator typed.
       await api.post("/coordinator/slots", {
         assessment_id: Number(form.assessment_id),
-        starts_at: new Date(form.starts_at).toISOString(),
-        ends_at: new Date(form.ends_at).toISOString(),
+        starts_at: fromIstInput(form.starts_at),
+        ends_at: fromIstInput(form.ends_at),
         capacity: Number(form.capacity),
       });
       push("Slot created.", "success");

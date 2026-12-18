@@ -1,12 +1,13 @@
 import { useEffect, useMemo, useState } from "react";
 import { Link, NavLink, Outlet, useLocation, useNavigate } from "react-router-dom";
-import { Bell, ChevronDown, LogOut, Menu, Search, UserCog, X } from "lucide-react";
+import { Bell, ChevronDown, Clock, LogOut, Menu, Search, UserCog, X } from "lucide-react";
 import clsx from "clsx";
 import { PORTAL_HOME, useAuth } from "../../lib/auth";
 import { NAV, ROLE_META } from "../../lib/nav";
 import { useApi } from "../../lib/hooks";
 import { api } from "../../lib/api";
 import { applySettings, resetDisplay, type Settings } from "../../lib/preferences";
+import { formatIstClockDate, formatIstClockTime } from "../../lib/format";
 import { Avatar } from "../ui";
 import { useToast } from "../ui/Toast";
 
@@ -21,12 +22,32 @@ export default function AppShell() {
   const { data: notifications, reload } = useApi<any[]>("/notifications");
 
   const role = user!.role;
-  // Display preferences are a student feature; staff always see the default look.
-  const { data: settings } = useApi<Settings>(role === "student" ? "/student/settings" : null);
+  const isStudent = role === "student";
+  const [istNow, setIstNow] = useState<Date>(() => new Date());
+
   useEffect(() => {
-    if (role !== "student") resetDisplay();
+    if (!isStudent) return;
+    setIstNow(new Date());
+    let intervalId: number | undefined;
+    const msUntilNextMinute = 60_000 - (Date.now() % 60_000);
+    const timeoutId = window.setTimeout(() => {
+      setIstNow(new Date());
+      intervalId = window.setInterval(() => {
+        setIstNow(new Date());
+      }, 60_000);
+    }, msUntilNextMinute);
+    return () => {
+      window.clearTimeout(timeoutId);
+      if (intervalId !== undefined) window.clearInterval(intervalId);
+    };
+  }, [isStudent]);
+
+  // Display preferences are a student feature; staff always see the default look.
+  const { data: settings } = useApi<Settings>(isStudent ? "/student/settings" : null);
+  useEffect(() => {
+    if (!isStudent) resetDisplay();
     else if (settings) applySettings(settings);
-  }, [role, settings]);
+  }, [isStudent, settings]);
   const sections = NAV[role];
   const meta0 = ROLE_META[role];
   const unread = useMemo(() => (notifications || []).filter((n) => !n.is_read).length, [notifications]);
@@ -128,7 +149,27 @@ export default function AppShell() {
             />
           </div>
 
-          <div className="ml-auto flex items-center gap-1">
+          <div className="ml-auto flex items-center gap-1.5 sm:gap-2">
+            {isStudent && (
+              <div
+                className="mr-1 flex items-center gap-2 border-r border-slate-200/80 pr-2.5 sm:pr-3"
+                aria-label="Current Indian Standard Time"
+              >
+                <Clock className="hidden h-3.5 w-3.5 shrink-0 text-slate-400 sm:block" aria-hidden="true" />
+                <div className="text-right leading-tight">
+                  <div className="flex items-baseline justify-end gap-1">
+                    <span className="font-mono text-xs font-semibold tabular-nums text-slate-800">
+                      {formatIstClockTime(istNow)}
+                    </span>
+                    <span className="text-[10px] font-medium uppercase tracking-wider text-slate-400">
+                      IST
+                    </span>
+                  </div>
+                  <p className="text-[10px] text-slate-500">{formatIstClockDate(istNow)}</p>
+                </div>
+              </div>
+            )}
+
             <div className="relative">
               <button
                 className="relative rounded-lg p-2 text-slate-500 hover:bg-slate-100"
@@ -202,7 +243,7 @@ export default function AppShell() {
         </header>
 
         <main className="mx-auto w-full max-w-7xl px-4 py-6 sm:px-6 lg:py-8">
-          <Outlet />
+          <Outlet context={isStudent ? { istNow } : undefined} />
         </main>
       </div>
     </div>
