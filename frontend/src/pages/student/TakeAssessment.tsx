@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useMemo, useRef, useState, type SyntheticEvent } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import {
   AlertCircle,
@@ -883,16 +883,19 @@ export default function TakeAssessment() {
   const col2Compilers = availableCompilers.filter((c) => c.column === 2);
   const col3Compilers = availableCompilers.filter((c) => c.column === 3);
 
+  // Capture phase so the event is stopped before CodeMirror's own clipboard handlers run.
+  const blockClipboard = (e: SyntheticEvent) => {
+    e.preventDefault();
+    e.stopPropagation();
+    push("Copy and paste are disabled during proctored assessments.", "warning");
+  };
+
   return (
     <div
-      onCopy={(e) => {
-        const el = e.target as HTMLElement;
-        // Students may copy their own code and input, never the problem text.
-        if (el?.tagName !== "TEXTAREA" && !el?.closest?.(".cm-content")) {
-          e.preventDefault();
-          push("Copying is disabled during proctored assessments.", "warning");
-        }
-      }}
+      onCopyCapture={blockClipboard}
+      onCutCapture={blockClipboard}
+      onPasteCapture={blockClipboard}
+      onDropCapture={blockClipboard}
       onContextMenu={(e) => e.preventDefault()}
       className="fixed inset-0 z-50 flex flex-col bg-[#0f1117] text-slate-100 select-none overflow-hidden font-sans"
     >
