@@ -4,35 +4,22 @@ import { ArrowLeft } from "lucide-react";
 import { api, ApiError } from "../../lib/api";
 import { PageHeader } from "../../components/ui";
 import { cachedSettings } from "../../lib/preferences";
-import {
-  CodeWorkspace,
-  PRACTICE_LANGUAGES,
-  isDefaultStarterCode,
-  starterForLanguage,
-  type CodeRunResult,
-} from "../../components/ui/CodeWorkspace";
+import { CodeWorkspace, type CodeRunResult } from "../../components/ui/CodeWorkspace";
 import { useToast } from "../../components/ui/Toast";
 
 export default function FreeCompiler() {
   const { push } = useToast();
   const [language, setLanguage] = useState<string>(() => cachedSettings().default_language);
-  const [code, setCode] = useState<string>(() => starterForLanguage(cachedSettings().default_language));
-  const [stdin, setStdin] = useState<string>("Hello Elite Portal");
+  // Free compiler starts blank: students write every program themselves.
+  const [code, setCode] = useState<string>("");
+  const [stdin, setStdin] = useState<string>("");
   const [running, setRunning] = useState(false);
   const [result, setResult] = useState<CodeRunResult | null>(null);
 
-  function handleLanguageChange(nextLang: string) {
-    setLanguage(nextLang);
-    if (isDefaultStarterCode(code)) {
-      setCode(starterForLanguage(nextLang));
-    }
-  }
-
   function handleReset() {
-    setCode(starterForLanguage(language));
+    setCode("");
     setResult(null);
-    const label = PRACTICE_LANGUAGES.find((l) => l.id === language)?.label || language;
-    push(`Reset to default ${label} starter.`, "info");
+    push("Editor cleared.", "info");
   }
 
   async function handleRun() {
@@ -78,7 +65,7 @@ export default function FreeCompiler() {
 
       <CodeWorkspace
         language={language}
-        onLanguageChange={handleLanguageChange}
+        onLanguageChange={setLanguage}
         code={code}
         onCodeChange={setCode}
         stdin={stdin}

@@ -332,3 +332,19 @@ def test_run_invalid_mode_rejected(client):
     qid = _student_and_question(client)
     res = _run(client, qid, language="python", code="print(1)", mode="bogus")
     assert res.status_code == 400 and res.json()["error"]["code"] == "invalid_mode"
+
+
+def test_c_and_cpp_compile_without_static_libs():
+    # Linux hosts often lack static libc/libstdc++, so -static must not be forced there.
+    import shutil
+
+    import pytest
+
+    from app.services.code_runner import run_code
+
+    if not (shutil.which("gcc") and shutil.which("g++")):
+        pytest.skip("gcc/g++ not installed")
+    c = run_code("c", '#include <stdio.h>\nint main(){int n;scanf("%d",&n);printf("%d",n*2);}', "21")
+    cpp = run_code("cpp", "#include <iostream>\nint main(){int n;std::cin>>n;std::cout<<n+1;}", "41")
+    assert (c["status"], c["stdout"]) == ("success", "42"), c["stderr"]
+    assert (cpp["status"], cpp["stdout"]) == ("success", "42"), cpp["stderr"]

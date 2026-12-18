@@ -80,6 +80,11 @@ def get_compiler_paths():
     }
 
 
+# Windows MinGW binaries need -static to avoid missing runtime DLLs; Linux hosts
+# often lack static libc/libstdc++, so link dynamically there.
+STATIC_FLAGS = ["-static"] if os.name == "nt" else []
+
+
 def normalize_language(lang: str) -> str:
     l = (lang or "").strip().lower()
     if l in ("python", "python3", "py"):
@@ -176,10 +181,9 @@ def run_code(language: str, code: str, stdin: str = "", timeout_seconds: float =
             src_path.write_text(code, encoding="utf-8")
             exe_path = tmp_dir / "solution.exe"
 
-            # Compile with static linking to prevent missing runtime DLL errors
             try:
                 comp = subprocess.run(
-                    [tools["gcc"], "-O2", "-static", str(src_path), "-o", str(exe_path)],
+                    [tools["gcc"], "-O2", *STATIC_FLAGS, str(src_path), "-o", str(exe_path)],
                     capture_output=True,
                     text=True,
                     timeout=compile_timeout,
@@ -244,10 +248,9 @@ def run_code(language: str, code: str, stdin: str = "", timeout_seconds: float =
             src_path.write_text(code, encoding="utf-8")
             exe_path = tmp_dir / "solution.exe"
 
-            # Compile with static linking for libstdc++ and winpthreads
             try:
                 comp = subprocess.run(
-                    [tools["g++"], "-O2", "-static", "-std=c++17", str(src_path), "-o", str(exe_path)],
+                    [tools["g++"], "-O2", *STATIC_FLAGS, "-std=c++17", str(src_path), "-o", str(exe_path)],
                     capture_output=True,
                     text=True,
                     timeout=compile_timeout,
