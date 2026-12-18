@@ -85,6 +85,7 @@ interface AttemptResultResponse {
   coding_submissions: CodingSubmissionDetail[];
   show_correct_answers: boolean;
   review: ReviewItem[];
+  terminated_reason: string | null;
 }
 
 function isHiddenMarker(value: string): boolean {
@@ -231,6 +232,16 @@ export default function ResultDetail() {
         }
       />
 
+      {data.terminated_reason && (
+        <div role="alert" className="flex items-start gap-2.5 rounded-xl border border-rose-200 bg-rose-50 p-4 text-sm text-rose-800">
+          <XCircle className="mt-0.5 h-4 w-4 shrink-0" />
+          <div>
+            <div className="font-semibold">Test ended: {data.terminated_reason}</div>
+            <p className="mt-0.5 text-rose-700">Proctoring ended this attempt, so it scores 0 and answers are not reviewed.</p>
+          </div>
+        </div>
+      )}
+
       {/* Score overview */}
       <Card>
         <div className="grid grid-cols-2 gap-4 sm:grid-cols-4">
@@ -363,7 +374,7 @@ export default function ResultDetail() {
             ))}
           </div>
         </Card>
-      ) : data.answers.length > 0 ? (
+      ) : data.answers.length > 0 && !data.terminated_reason ? (
         <Card
           title="Answer summary"
           subtitle="Question text and answer key are hidden by assessment settings."
@@ -393,7 +404,7 @@ export default function ResultDetail() {
       ) : null}
 
       {/* Coding submissions */}
-      {data.coding_submissions.length > 0 && (
+      {data.coding_submissions.length > 0 && !data.terminated_reason && (
         <Card
           title="Coding submissions"
           subtitle={`${data.coding_submissions.length} submission(s)`}
