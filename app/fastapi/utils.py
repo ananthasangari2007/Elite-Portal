@@ -318,6 +318,8 @@ def assessment_public(assessment, include_questions: bool = False, include_answe
         "total_marks": assessment.total_marks,
         "time_limit_minutes": assessment.time_limit_minutes,
         "max_attempts": assessment.max_attempts,
+        "pass_mark": assessment.pass_mark,
+        "required_level_ids": assessment.required_level_ids or [],
         "shuffle_options": assessment.shuffle_options,
         "shuffle_questions": assessment.shuffle_questions,
         "show_results_after": assessment.show_results_after,

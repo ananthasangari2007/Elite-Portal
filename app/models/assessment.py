@@ -22,7 +22,11 @@ class Assessment(db.Model):
     total_marks = db.Column(db.Integer, default=0, nullable=False)
     time_limit_minutes = db.Column(db.Integer)
     max_attempts = db.Column(db.Integer, default=1, nullable=False)
-    # Codes the assessment manager reads out; null means no OTP gate. Never sent to students.
+    # Level assessments (learning_day_id set): marks needed to clear the level and unlock the next one.
+    pass_mark = db.Column(db.Integer)
+    # Main assessments (learning_day_id null): LearningDay ids a student must have cleared first.
+    required_level_ids = db.Column(db.JSON, default=list, nullable=True)
+    # Seeds for the rotating 10 s codes (see app/services/otp.py); null means no OTP gate. Never sent to students.
     start_otp = db.Column(db.String(8))
     finish_otp = db.Column(db.String(8))
     shuffle_options = db.Column(db.Boolean, default=False, nullable=False)

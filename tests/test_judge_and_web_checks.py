@@ -239,10 +239,11 @@ def test_scheduled_assessment_gate_and_web_api_flow(client):
     assert create.status_code == 201, create.text
     assessment_id = create.json()["data"]["id"]
     question_id = create.json()["data"]["questions"][0]["id"]
+    start_otp = client.get(f"/api/v1/coordinator/assessments/{assessment_id}/otp").json()["data"]["start_otp"]
 
-    # Student can start a scheduled assessment inside its window
+    # Student can start a scheduled assessment inside its window using the manager's start OTP
     login(client, "stud_web@test.com", "student")
-    start = client.post(f"/api/v1/assessments/{assessment_id}/start")
+    start = client.post(f"/api/v1/assessments/{assessment_id}/start", json={"otp": start_otp})
     assert start.status_code == 201, start.text
     assert start.json()["data"]["assessment"]["available"] is True
     attempt_id = start.json()["data"]["attempt"]["id"]

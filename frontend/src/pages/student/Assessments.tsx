@@ -52,6 +52,7 @@ export default function StudentAssessments() {
       const res = await api.get<any>(`/assessments/${id}/instructions`);
       setInstructions(res);
       setHonorAccepted(false);
+      setOtp("");
     } catch (err: any) {
       push(err.message, "error");
     }
@@ -175,6 +176,9 @@ export default function StudentAssessments() {
                       )}
                       {a.lock_reason === "no_attempts_left" && (
                         <span>All allowed attempts used. Request Faculty Coordinator for an unlock override.</span>
+                      )}
+                      {a.lock_reason === "levels_not_cleared" && (
+                        <span>Clear these levels first: {(a.missing_levels || []).join(", ")}.</span>
                       )}
                       {a.lock_reason === "not_published" && (
                         <span>Assessment is scheduled or awaiting proctor authorization.</span>
@@ -304,6 +308,8 @@ export default function StudentAssessments() {
                       ? "Assessment window has closed"
                       : instructions.lock_reason === "no_attempts_left"
                       ? "All allowed attempts used"
+                      : instructions.lock_reason === "levels_not_cleared"
+                      ? "Required levels not cleared"
                       : "Assessment is locked"}
                   </p>
                   <p className="text-xs mt-1 text-amber-700">
@@ -313,6 +319,8 @@ export default function StudentAssessments() {
                       ? `The assessment ended on ${formatDateTime(instructions.scheduled_end)}. If you experienced technical issues, request an unlock override from your Faculty Coordinator.`
                       : instructions.lock_reason === "no_attempts_left"
                       ? "You have exhausted your attempts for this assessment. Contact Faculty Coordinator to authorize an additional attempt."
+                      : instructions.lock_reason === "levels_not_cleared"
+                      ? `Pass the level assessment for: ${(instructions.missing_levels || []).join(", ")}.`
                       : "This assessment requires authorization or publishing."}
                   </p>
                 </div>

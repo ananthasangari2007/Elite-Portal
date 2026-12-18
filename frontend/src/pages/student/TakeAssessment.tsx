@@ -353,6 +353,9 @@ export default function TakeAssessment() {
 
   const submittedRef = useRef(false);
   const needsFinishOtp = !!data?.assessment?.requires_finish_otp;
+  const timeUp = remaining != null && remaining <= 0;
+  const finishOtpOpen = remaining == null || remaining <= 600;
+  const [exiting, setExiting] = useState(false);
   const isPromptingProctorRef = useRef(false);
   // Armed once the gate first passes, so granting permissions during setup can never end a test.
   const armedRef = useRef(false);
@@ -686,17 +689,20 @@ export default function TakeAssessment() {
   async function submit() {
     if (submitting) return;
     // Time-up auto-submit sends no OTP; the server skips it once the deadline passes.
-    const timeUp = remaining != null && remaining <= 0;
     const sendOtp = needsFinishOtp && !timeUp;
+    if (sendOtp && !finishOtpOpen) {
+      push("Finishing opens in the last 10 minutes.", "error");
+      return;
+    }
     if (sendOtp && finishOtp.trim().length < 6) {
       push("Enter the finish OTP from your assessment manager.", "error");
       return;
     }
     submittedRef.current = true;
     setSubmitting(true);
-    setShowSubmitModal(false);
     try {
       const res = await api.post<any>(`/attempts/${attemptId}/submit`, sendOtp ? { otp: finishOtp.trim() } : {});
+      setShowSubmitModal(false);
       push("Assessment submitted successfully.", "success");
       setResult(res.attempt);
       invalidateCache("/student");
@@ -708,6 +714,32 @@ export default function TakeAssessment() {
       }
     } finally {
       setSubmitting(false);
+    }
+  }
+
+  async function confirmExit() {
+    if (exiting) return;
+    const sendOtp = needsFinishOtp && !timeUp;
+    if (sendOtp && !finishOtpOpen) {
+      push("Exiting opens in the last 10 minutes.", "error");
+      return;
+    }
+    if (sendOtp && finishOtp.trim().length < 6) {
+      push("Enter the finish OTP from your assessment manager.", "error");
+      return;
+    }
+    setExiting(true);
+    try {
+      if (sendOtp) {
+        await api.post(`/attempts/${attemptId}/exit-otp`, { otp: finishOtp.trim() });
+      }
+      armedRef.current = false;
+      setShowExitModal(false);
+      navigate("/student/assessments");
+    } catch (err: any) {
+      push(err.message || "Invalid finish OTP.", "error");
+    } finally {
+      setExiting(false);
     }
   }
 
@@ -1697,8 +1729,8 @@ export default function TakeAssessment() {
               Return to Questions
             </button>
             <button
-              className="rounded-xl bg-emerald-600 px-5 py-2 text-xs font-bold text-white hover:bg-emerald-500 transition shadow"
-              disabled={submitting}
+              className="rounded-xl bg-emerald-600 px-5 py-2 text-xs font-bold text-white hover:bg-emerald-500 transition shadow disabled:opacity-50"
+              disabled={submitting || (needsFinishOtp && !timeUp && (!finishOtpOpen || finishOtp.trim().length < 6))}
               onClick={submit}
             >
               {submitting ? <Spinner className="h-4 w-4 text-white" /> : "Confirm and Submit Exam"}
@@ -1732,7 +1764,7 @@ export default function TakeAssessment() {
           )}
 
           {needsFinishOtp && (
-            remaining != null && remaining <= 600 ? (
+            finishOtpOpen ? (
               <div className="space-y-2">
                 <p className="text-xs font-semibold text-slate-700">Finish OTP (from your assessment manager)</p>
                 <input
@@ -1772,21 +1804,38 @@ export default function TakeAssessment() {
               Stay in Exam
             </button>
             <button
-              className="rounded-xl bg-red-600 px-4 py-2 text-xs font-bold text-white hover:bg-red-500 transition"
-              onClick={() => {
-                armedRef.current = false;
-                navigate("/student/assessments");
-              }}
+              className="rounded-xl bg-red-600 px-4 py-2 text-xs font-bold text-white hover:bg-red-500 transition disabled:opacity-50"
+              disabled={exiting || (needsFinishOtp && !timeUp && (!finishOtpOpen || finishOtp.trim().length < 6))}
+              onClick={confirmExit}
             >
-              Exit to Dashboard
+              {exiting ? <Spinner className="h-4 w-4 text-white" /> : "Exit to Dashboard"}
             </button>
           </>
         }
       >
-        <div className="text-sm text-slate-600 space-y-2">
+        <div className="text-sm text-slate-600 space-y-3">
           <p>
             Are you sure you want to exit the examination window? If your scheduled assessment window closes while you are away, your attempt will expire.
           </p>
+          {needsFinishOtp && !timeUp && (
+            finishOtpOpen ? (
+              <div className="space-y-2">
+                <p className="text-xs font-semibold text-slate-700">Finish / Exit OTP (from your assessment manager)</p>
+                <input
+                  className="input max-w-[12rem] tracking-[0.4em] text-center font-mono"
+                  inputMode="numeric"
+                  maxLength={6}
+                  placeholder="000000"
+                  value={finishOtp}
+                  onChange={(e) => setFinishOtp(e.target.value.replace(/\D/g, ""))}
+                />
+              </div>
+            ) : (
+              <p className="rounded-xl bg-slate-100 p-3 text-xs text-slate-600">
+                Exiting needs the finish OTP, which opens in the last 10 minutes of the assessment.
+              </p>
+            )
+          )}
         </div>
       </Modal>
     </div>

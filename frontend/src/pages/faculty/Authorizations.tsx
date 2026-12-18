@@ -17,6 +17,7 @@ import { useApi } from "../../lib/hooks";
 import { formatDateTime, humanize } from "../../lib/format";
 import { Badge, Card, EmptyState, Field, Modal, PageHeader, PageLoader, StatusBadge } from "../../components/ui";
 import { useToast } from "../../components/ui/Toast";
+import { AssessmentOtpModal } from "../../components/AssessmentOtpModal";
 
 export default function FacultyAuthorizations() {
   const { data: assessments, loading: loadingAssessments, reload: reloadAssessments } = useApi<any[]>("/faculty/assessments");
@@ -26,6 +27,8 @@ export default function FacultyAuthorizations() {
 
   const [unlockModal, setUnlockModal] = useState<any | null>(null);
   const [proctorModal, setProctorModal] = useState<any | null>(null);
+  const [otpAssessmentId, setOtpAssessmentId] = useState<number | null>(null);
+  const [otpKind, setOtpKind] = useState<"start" | "finish">("start");
   const [studentId, setStudentId] = useState<string>("");
   const [reason, setReason] = useState<string>("");
   const [extraAttempts, setExtraAttempts] = useState<number>(1);
@@ -205,6 +208,22 @@ export default function FacultyAuthorizations() {
                       {a.scheduled_end ? formatDateTime(a.scheduled_end) : "Indefinite"}
                     </td>
                     <td className="text-right space-x-2">
+                      {a.status !== "closed" && (
+                        <>
+                        <button
+                          className="btn-secondary !py-1 !px-2.5 text-xs inline-flex items-center gap-1"
+                          onClick={() => { setOtpKind("start"); setOtpAssessmentId(a.id); }}
+                        >
+                          <KeyRound className="h-3.5 w-3.5 text-slate-600" /> Login OTP
+                        </button>
+                        <button
+                          className="btn-secondary !py-1 !px-2.5 text-xs inline-flex items-center gap-1"
+                          onClick={() => { setOtpKind("finish"); setOtpAssessmentId(a.id); }}
+                        >
+                          <KeyRound className="h-3.5 w-3.5 text-slate-600" /> Exit OTP
+                        </button>
+                        </>
+                      )}
                       <button
                         className="btn-secondary !py-1 !px-2.5 text-xs inline-flex items-center gap-1"
                         onClick={() => {
@@ -341,6 +360,8 @@ export default function FacultyAuthorizations() {
           </Field>
         </div>
       </Modal>
+
+      <AssessmentOtpModal assessmentId={otpAssessmentId} kind={otpKind} onClose={() => setOtpAssessmentId(null)} />
     </div>
   );
 }

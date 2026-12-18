@@ -48,6 +48,7 @@ from app.models.domain import (
 )
 from app.models.practice import PracticeQuestion
 from app.models.user import User
+from app.services.otp import STEP_SECONDS, code_for, seconds_left
 from app.services.portal import (
     apply_betting_points,
     audit,
@@ -122,6 +123,9 @@ class CreateAssessmentPayload(BaseModel):
     scheduled_start: Optional[str] = None
     scheduled_end: Optional[str] = None
     instructions: Optional[str] = None
+    require_otp: Optional[bool] = True
+    pass_mark: Optional[int] = None
+    required_level_ids: Optional[List[int]] = []
     questions: Optional[List[dict]] = []
 
 
@@ -167,7 +171,20 @@ def _assessment_or_404(user: User, assessment_id: int) -> Assessment:
 
 
 def _otp_payload(a: Assessment) -> dict:
-    return {"start_otp": a.start_otp, "finish_otp": a.finish_otp}
+    # Columns hold seeds; managers see the current rotating code instead.
+    return {
+        "start_otp": code_for(a.start_otp, a.id, "start") if a.start_otp else None,
+        "finish_otp": code_for(a.finish_otp, a.id, "finish") if a.finish_otp else None,
+        "expires_in": seconds_left(),
+        "step_seconds": STEP_SECONDS,
+    }
+
+
+def _issue_otps(a: Assessment, which: str = "both") -> None:
+    if which in ("both", "start"):
+        a.start_otp = f"{secrets.randbelow(10**6):06d}"
+    if which in ("both", "finish"):
+        a.finish_otp = f"{secrets.randbelow(10**6):06d}"
 
 
 @router.get("/assessments/{assessment_id}/otp")
@@ -177,12 +194,13 @@ def get_assessment_otp(assessment_id: int, user: User = Depends(require_roles("c
 
 @router.post("/assessments/{assessment_id}/otp")
 def generate_assessment_otp(
-    assessment_id: int, user: User = Depends(require_roles("coordinator", "faculty", "admin"))
+    assessment_id: int,
+    which: str = Query("both", pattern="^(both|start|finish)$"),
+    user: User = Depends(require_roles("coordinator", "faculty", "admin")),
 ):
-    """Issue fresh start and finish codes. Re-issuing invalidates the old ones."""
+    """Turn the OTP gate on (or reseed it). Codes then rotate every 10 seconds."""
     a = _assessment_or_404(user, assessment_id)
-    a.start_otp = f"{secrets.randbelow(10**6):06d}"
-    a.finish_otp = f"{secrets.randbelow(10**6):06d}"
+    _issue_otps(a, which)
     db.session.commit()
     return ok(_otp_payload(a))
 
@@ -463,6 +481,25 @@ def list_assessments(domain_id: int, user: User = Depends(require_roles("coordin
     return ok({"domain": domain_public(domain), "assessments": [assessment_public(a) for a in rows]})
 
 
+def _validate_gating(domain_id: int, learning_day_id, pass_mark, required_ids, total_marks):
+    """Level gating inputs must stay inside the assessment's own domain and marks."""
+    if learning_day_id is not None:
+        day = db.session.get(LearningDay, learning_day_id)
+        if not day or day.domain_id != domain_id:
+            raise ApiError("Level does not belong to this domain.", 400, "invalid_level")
+    if pass_mark is not None and not 0 <= pass_mark <= (total_marks or 0):
+        raise ApiError("Pass mark must be between 0 and the total marks.", 400, "invalid_pass_mark")
+    required_ids = list(dict.fromkeys(required_ids or []))
+    if required_ids:
+        if learning_day_id is not None:
+            raise ApiError("Only main assessments can require levels.", 400, "invalid_required_levels")
+        found = db.session.query(LearningDay.id).filter(
+            LearningDay.id.in_(required_ids), LearningDay.domain_id == domain_id).count()
+        if found != len(required_ids):
+            raise ApiError("Required levels must belong to this domain.", 400, "invalid_required_levels")
+    return required_ids
+
+
 @router.post("/assessments")
 def create_assessment(payload: CreateAssessmentPayload, user: User = Depends(require_roles("coordinator", "admin"))):
     domain = _domain_or_404(user, payload.domain_id)
@@ -477,9 +514,13 @@ def create_assessment(payload: CreateAssessmentPayload, user: User = Depends(req
     computed_marks = sum(get_int(q.get("marks"), 1, 1, name="marks") for q in questions) if questions else 0
     total_marks = payload.total_marks or computed_marks
 
+    required_ids = _validate_gating(domain.id, payload.learning_day_id, payload.pass_mark, payload.required_level_ids, total_marks)
+
     assessment = Assessment(
         domain_id=domain.id,
         learning_day_id=payload.learning_day_id,
+        pass_mark=payload.pass_mark,
+        required_level_ids=required_ids,
         title=title,
         description=payload.description,
         assessment_type=assessment_type,
@@ -501,6 +542,8 @@ def create_assessment(payload: CreateAssessmentPayload, user: User = Depends(req
     )
     if assessment.status == "published":
         assessment.published_at = now_utc()
+    if payload.require_otp is not False:
+        _issue_otps(assessment)
     db.session.add(assessment)
     db.session.flush()
     if questions:
@@ -550,6 +593,14 @@ def update_assessment(assessment_id: int, data: dict = Depends(json_body), user:
         assessment.status = data["status"]
         if data["status"] == "published" and not assessment.published_at:
             assessment.published_at = now_utc()
+    if "pass_mark" in data or "required_level_ids" in data:
+        pm = get_int(data["pass_mark"], None, 0, name="pass_mark") if data.get("pass_mark") is not None else None
+        if "pass_mark" not in data:
+            pm = assessment.pass_mark
+        ids = data["required_level_ids"] if "required_level_ids" in data else assessment.required_level_ids
+        assessment.required_level_ids = _validate_gating(
+            assessment.domain_id, assessment.learning_day_id, pm, ids, assessment.total_marks)
+        assessment.pass_mark = pm
     assessment.updated_at = now_utc()
 
     if "questions" in data and isinstance(data["questions"], list):

@@ -5,6 +5,7 @@ import { useApi } from "../../lib/hooks";
 import { Card, EmptyState, Field, Modal, PageHeader, PageLoader, StatusBadge } from "../../components/ui";
 import { useToast } from "../../components/ui/Toast";
 import { formatDateTime, fromIstInput, humanize } from "../../lib/format";
+import { AssessmentOtpModal } from "../../components/AssessmentOtpModal";
 
 export const ALL_COMPILER_LANGUAGES = [
   { id: "cpp", label: "C++ (G++)" },
@@ -35,7 +36,8 @@ export default function AssessmentBuilder() {
   const [domainId, setDomainId] = useState<string>("");
   const [assessments, setAssessments] = useState<any[]>([]);
   const [loading, setLoading] = useState(false);
-  const [otps, setOtps] = useState<{ id: number; start_otp: string | null; finish_otp: string | null } | null>(null);
+  const [otpAssessmentId, setOtpAssessmentId] = useState<number | null>(null);
+  const [otpKind, setOtpKind] = useState<"start" | "finish">("start");
   const [showModal, setShowModal] = useState(false);
   const [batchCount, setBatchCount] = useState<number>(5);
   const [form, setForm] = useState({
@@ -56,6 +58,8 @@ export default function AssessmentBuilder() {
     scheduled_end: "",
     instructions: "",
     total_marks: "",
+    pass_mark: "",
+    required_level_ids: [] as number[],
     allowed_languages: ALL_COMPILER_LANGUAGES.map((l) => l.id),
   });
   const [questions, setQuestions] = useState<any[]>([]);
@@ -175,6 +179,8 @@ export default function AssessmentBuilder() {
         time_limit_minutes: form.time_limit_minutes ? Number(form.time_limit_minutes) : null,
         max_attempts: Number(form.max_attempts),
         total_marks: form.total_marks ? Number(form.total_marks) : undefined,
+        pass_mark: form.learning_day_id && form.pass_mark ? Number(form.pass_mark) : undefined,
+        required_level_ids: form.learning_day_id ? [] : form.required_level_ids,
         shuffle_options: form.shuffle_options,
         shuffle_questions: form.shuffle_questions,
         show_results_after: form.show_results_after,
@@ -213,6 +219,8 @@ export default function AssessmentBuilder() {
         scheduled_end: "",
         instructions: "",
         total_marks: "",
+        pass_mark: "",
+        required_level_ids: [],
         allowed_languages: ALL_COMPILER_LANGUAGES.map((l) => l.id),
       });
       setQuestions([]);
@@ -228,25 +236,6 @@ export default function AssessmentBuilder() {
       await api.post(`/coordinator/assessments/${id}/publish`);
       loadAssessments();
       push("Assessment published.", "success");
-    } catch (e: any) {
-      push(e.message, "error");
-    }
-  }
-
-  // Issuing again replaces both codes, so the old ones stop working.
-  async function issueOtp(id: number) {
-    try {
-      const res = await api.post<any>(`/coordinator/assessments/${id}/otp`);
-      setOtps({ id, ...res });
-    } catch (e: any) {
-      push(e.message, "error");
-    }
-  }
-
-  async function showOtp(id: number) {
-    try {
-      const res = await api.get<any>(`/coordinator/assessments/${id}/otp`);
-      setOtps({ id, ...res });
     } catch (e: any) {
       push(e.message, "error");
     }
@@ -346,12 +335,17 @@ export default function AssessmentBuilder() {
                       Publish
                     </button>
                   )}
-                  {a.status === "published" && (
-                    <button className="btn-secondary !px-2.5 !py-1 text-xs" onClick={() => showOtp(a.id)}>
-                      OTPs
-                    </button>
+                  {a.status !== "closed" && (
+                    <>
+                      <button className="btn-secondary !px-2.5 !py-1 text-xs" onClick={() => { setOtpKind("start"); setOtpAssessmentId(a.id); }}>
+                        Login OTP
+                      </button>
+                      <button className="btn-secondary !px-2.5 !py-1 text-xs" onClick={() => { setOtpKind("finish"); setOtpAssessmentId(a.id); }}>
+                        Exit OTP
+                      </button>
+                    </>
                   )}
-                  {a.status === "published" && (
+                  {(a.status === "published" || a.status === "scheduled") && (
                     <button className="btn-secondary !px-2.5 !py-1 text-xs" onClick={() => close(a.id)}>
                       Close
                     </button>
@@ -363,34 +357,7 @@ export default function AssessmentBuilder() {
         </div>
       )}
 
-      <Modal
-        open={!!otps}
-        onClose={() => setOtps(null)}
-        title="Assessment OTPs"
-        subtitle="Read the start OTP out when students may begin, and the finish OTP near the end."
-        size="sm"
-        footer={
-          <>
-            <button className="btn-secondary" onClick={() => otps && issueOtp(otps.id)}>
-              {otps?.start_otp ? "Generate new codes" : "Generate codes"}
-            </button>
-            <button className="btn-primary" onClick={() => setOtps(null)}>Done</button>
-          </>
-        }
-      >
-        {otps && (
-          <div className="grid grid-cols-2 gap-3 text-center">
-            <div className="rounded-xl bg-slate-50 p-3">
-              <p className="text-xs font-semibold uppercase text-slate-500">Start</p>
-              <p className="mt-1 font-mono text-2xl tracking-widest">{otps.start_otp || "none"}</p>
-            </div>
-            <div className="rounded-xl bg-slate-50 p-3">
-              <p className="text-xs font-semibold uppercase text-slate-500">Finish</p>
-              <p className="mt-1 font-mono text-2xl tracking-widest">{otps.finish_otp || "none"}</p>
-            </div>
-          </div>
-        )}
-      </Modal>
+      <AssessmentOtpModal assessmentId={otpAssessmentId} kind={otpKind} onClose={() => setOtpAssessmentId(null)} />
 
       {/* Assessment Creator Modal */}
       <Modal
@@ -553,6 +520,43 @@ export default function AssessmentBuilder() {
               />
             </Field>
           </div>
+
+          {form.learning_day_id ? (
+            <Field label="Pass mark (marks needed to clear this level)">
+              <input
+                type="number"
+                className="input"
+                min="0"
+                placeholder="Empty = no pass requirement"
+                value={form.pass_mark}
+                onChange={(e) => setForm({ ...form, pass_mark: e.target.value })}
+              />
+            </Field>
+          ) : (
+            <div className="rounded-xl border border-slate-200 p-4 space-y-2">
+              <p className="text-sm font-semibold">Levels students must clear first</p>
+              <p className="text-xs text-slate-500">Leave empty to let every student attend.</p>
+              <div className="grid gap-1 sm:grid-cols-2">
+                {days.map((d) => (
+                  <label key={d.id} className="flex items-center gap-2 text-sm">
+                    <input
+                      type="checkbox"
+                      checked={form.required_level_ids.includes(d.id)}
+                      onChange={(e) =>
+                        setForm({
+                          ...form,
+                          required_level_ids: e.target.checked
+                            ? [...form.required_level_ids, d.id]
+                            : form.required_level_ids.filter((x) => x !== d.id),
+                        })
+                      }
+                    />
+                    Day {d.day_number}: {d.title}
+                  </label>
+                ))}
+              </div>
+            </div>
+          )}
 
           {/* Allowed Compilers Selection (When Coding Assessment is Selected) */}
           {form.assessment_type === "coding" && (
