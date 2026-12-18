@@ -6,6 +6,7 @@ type Meta = { page: number; per_page: number; total: number; pages: number };
 type CacheEntry<T> = {
   data: T;
   meta: Meta | null;
+  summary: any;
   timestamp: number;
 };
 
@@ -28,6 +29,7 @@ export function useApi<T = any>(path: string | null, params?: Record<string, any
 
   const [data, setData] = useState<T | null>(cached ? cached.data : null);
   const [meta, setMeta] = useState<Meta | null>(cached ? cached.meta : null);
+  const [summary, setSummary] = useState<any>(cached ? cached.summary : null);
   const [loading, setLoading] = useState(!!path && !cached);
   const [error, setError] = useState<string | null>(null);
 
@@ -46,6 +48,7 @@ export function useApi<T = any>(path: string | null, params?: Record<string, any
       if (!bypassCache && entry && Date.now() - entry.timestamp < CACHE_TTL_MS) {
         setData(entry.data);
         setMeta(entry.meta);
+        setSummary(entry.summary ?? null);
         setError(null);
         setLoading(false);
         return;
@@ -60,17 +63,20 @@ export function useApi<T = any>(path: string | null, params?: Record<string, any
       try {
         let nextData: T;
         let nextMeta: Meta | null = null;
+        let nextSummary: any = null;
         if (paramsRef.current) {
           const res = await fetchMeta<T>(path, paramsRef.current, controller.signal);
           nextData = res.data;
           nextMeta = res.meta ?? null;
+          nextSummary = res.summary ?? null;
         } else {
           nextData = await api.get<T>(path, undefined, controller.signal);
         }
         if (controller.signal.aborted) return;
-        apiCache.set(cacheKey, { data: nextData, meta: nextMeta, timestamp: Date.now() });
+        apiCache.set(cacheKey, { data: nextData, meta: nextMeta, summary: nextSummary, timestamp: Date.now() });
         setData(nextData);
         setMeta(nextMeta);
+        setSummary(nextSummary);
       } catch (err) {
         if (controller.signal.aborted) return;
         setError(err instanceof ApiError ? err.message : "Failed to load data");
@@ -89,5 +95,5 @@ export function useApi<T = any>(path: string | null, params?: Record<string, any
 
   const reload = useCallback(() => load(true), [load]);
 
-  return { data, meta, loading, error, reload, setData };
+  return { data, meta, summary, loading, error, reload, setData };
 }

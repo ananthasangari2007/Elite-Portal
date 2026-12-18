@@ -118,3 +118,23 @@ class PasswordResetToken(db.Model):
     @property
     def is_valid(self):
         return not self.used and datetime.utcnow() < self.expires_at
+
+
+class StudentEmailAuthorization(db.Model):
+    """Admin-controlled allowlist of student email IDs permitted to register and access the portal."""
+
+    __tablename__ = "student_email_authorization"
+
+    id = db.Column(db.Integer, primary_key=True)
+    email = db.Column(db.String(160), nullable=False, unique=True, index=True)
+    is_active = db.Column(db.Boolean, default=True, nullable=False, index=True)
+    created_by = db.Column(db.Integer, db.ForeignKey("user.id"), nullable=True, index=True)
+    created_at = db.Column(db.DateTime, default=datetime.utcnow, nullable=False)
+    updated_at = db.Column(db.DateTime, default=datetime.utcnow, onupdate=datetime.utcnow, nullable=False)
+
+    creator = db.relationship("User", foreign_keys=[created_by])
+
+    def __repr__(self):
+        status = "active" if self.is_active else "inactive"
+        return f"<StudentEmailAuthorization {self.email} [{status}]>"
+

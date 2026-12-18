@@ -55,6 +55,9 @@ const FacultyAnalytics = lazy(() => import("./pages/faculty/Analytics"));
 const FacultyAuthorizations = lazy(() => import("./pages/faculty/Authorizations"));
 
 const AdminDashboard = lazy(() => import("./pages/admin/Dashboard"));
+const AdminStudents = lazy(() => import("./pages/admin/Students"));
+const AdminStudentDetail = lazy(() => import("./pages/admin/StudentDetail"));
+const AdminStudentAuthorizations = lazy(() => import("./pages/admin/StudentAuthorizations"));
 const AdminUsers = lazy(() => import("./pages/admin/Users"));
 const AdminDomains = lazy(() => import("./pages/admin/Domains"));
 const AdminContent = lazy(() => import("./pages/admin/Content"));
@@ -389,6 +392,30 @@ export default function App() {
             element={
               <ProtectedRoute roles={["admin"]}>
                 <AdminDashboard />
+              </ProtectedRoute>
+            }
+          />
+          <Route
+            path="/admin/students"
+            element={
+              <ProtectedRoute roles={["admin"]}>
+                <AdminStudents />
+              </ProtectedRoute>
+            }
+          />
+          <Route
+            path="/admin/students/:studentId"
+            element={
+              <ProtectedRoute roles={["admin"]}>
+                <AdminStudentDetail />
+              </ProtectedRoute>
+            }
+          />
+          <Route
+            path="/admin/student-authorizations"
+            element={
+              <ProtectedRoute roles={["admin"]}>
+                <AdminStudentAuthorizations />
               </ProtectedRoute>
             }
           />

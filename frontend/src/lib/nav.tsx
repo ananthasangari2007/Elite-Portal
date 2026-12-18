@@ -14,6 +14,7 @@ import {
   Layers,
   LayoutDashboard,
   Library,
+  MailCheck,
   Megaphone,
   MessageSquare,
   Scale,
@@ -124,6 +125,8 @@ export const NAV: Record<Role, NavSection[]> = {
     {
       items: [
         { label: "Dashboard", to: "/admin", icon: LayoutDashboard, end: true },
+        { label: "Students", to: "/admin/students", icon: GraduationCap },
+        { label: "Student Email Authorization", to: "/admin/student-authorizations", icon: MailCheck },
         { label: "Users", to: "/admin/users", icon: Users },
         { label: "Domains", to: "/admin/domains", icon: Layers },
         { label: "Content", to: "/admin/content", icon: Library },

@@ -8,7 +8,7 @@ from app.services.firebase_auth import (
     FirebaseTokenError,
     FirebaseTokenExpiredError,
 )
-from tests.helpers import PASSWORD, assign, domain, login, make_user, seed_domains
+from tests.helpers import PASSWORD, assign, authorize_email, domain, login, make_user, seed_domains
 
 
 def _mock_firebase(monkeypatch, *, claims=None, exc=None):
@@ -23,6 +23,7 @@ def _mock_firebase(monkeypatch, *, claims=None, exc=None):
 # ── Student Firebase Google Sign-In & First-Time Profile Completion ───────────
 def test_first_time_student_google_onboarding_and_dashboard_redirect(client, monkeypatch):
     seed_domains()
+    authorize_email("new.student@francisxavier.ac.in")
     _mock_firebase(
         monkeypatch,
         claims={
@@ -175,6 +176,7 @@ def test_incomplete_existing_student_redirects_to_complete_profile(client, monke
 
 def test_duplicate_register_number_rejected_on_complete_profile(client, monkeypatch):
     make_user("existing@elite.edu", "student", register_number="FXEC2025CS777", profile_completed=True)
+    authorize_email("another@elite.edu")
     _mock_firebase(
         monkeypatch,
         claims={"uid": "uid-dup-reg", "email": "another@elite.edu", "email_verified": True},

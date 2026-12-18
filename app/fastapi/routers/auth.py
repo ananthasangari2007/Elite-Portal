@@ -39,6 +39,10 @@ from app.services.roster import (
     normalize_register_number,
     roster_enabled,
 )
+from app.services.student_authorization import (
+    normalize_email,
+    require_authorized_student_email,
+)
 from app.services.storage import StorageError, save_file, validate_upload
 from app.fastapi.ratelimit import rate_limit
 from config import Config
@@ -223,7 +227,7 @@ def _issue_login_response(user: User, remember: bool = False, redirect_override:
 @router.post("/login", dependencies=[Depends(rate_limit("login", 10, 60))])
 def login(payload: LoginPayload, request: Request, response: Response):
     portal = (payload.portal or "").strip().lower()
-    email = (payload.email or "").strip().lower()
+    email = normalize_email(payload.email)
     password = payload.password or ""
     remember = bool(payload.remember)
 
@@ -233,10 +237,10 @@ def login(payload: LoginPayload, request: Request, response: Response):
         raise ApiError("Email and password are required.", 400, "missing_credentials")
 
     try:
-        user = User.query.filter_by(email=email).first()
+        user = User.query.filter(func.lower(User.email) == email).first()
     except Exception:
         db.session.rollback()
-        user = User.query.filter_by(email=email).first()
+        user = User.query.filter(func.lower(User.email) == email).first()
 
     if user is None or not user.check_password(password):
         raise ApiError("Incorrect email or password. Please try again.", 401, "invalid_credentials")
@@ -257,6 +261,8 @@ def login(payload: LoginPayload, request: Request, response: Response):
             403,
             "role_mismatch",
         )
+    if user.role == "student":
+        require_authorized_student_email(user.email)
     if not user.is_active_account:
         raise ApiError("Your account has been deactivated. Contact the administrator.", 403, "account_inactive")
 
@@ -291,7 +297,7 @@ def firebase_google_login(payload: FirebaseGoogleLoginPayload):
 
     claims = _verify_firebase_token_or_error(id_token)
     uid = claims["uid"]
-    email = claims["email"]
+    email = normalize_email(claims["email"])
 
     try:
         by_uid = User.query.filter_by(firebase_uid=uid).first()
@@ -309,6 +315,15 @@ def firebase_google_login(payload: FirebaseGoogleLoginPayload):
         )
 
     user = by_uid or by_email
+    if user is not None and user.role != "student":
+        raise ApiError(
+            "Staff and administrator accounts must sign in using Email and Password.",
+            403,
+            "role_mismatch",
+        )
+
+    require_authorized_student_email(email)
+
     if user is None:
         return ok(
             {
@@ -321,13 +336,6 @@ def firebase_google_login(payload: FirebaseGoogleLoginPayload):
                 },
                 "existing_profile": None,
             }
-        )
-
-    if user.role != "student":
-        raise ApiError(
-            "Staff and administrator accounts must sign in using Email and Password.",
-            403,
-            "role_mismatch",
         )
 
     if not user.is_active_account:
@@ -381,7 +389,7 @@ def complete_profile(payload: CompleteProfilePayload, request: Request):
     if id_token:
         claims = _verify_firebase_token_or_error(id_token)
         uid = claims["uid"]
-        email = claims["email"]
+        email = normalize_email(claims["email"])
         picture = claims.get("picture")
     else:
         session_user = get_current_user_optional(request)
@@ -389,29 +397,8 @@ def complete_profile(payload: CompleteProfilePayload, request: Request):
             raise ApiError("Authentication required. Please sign in with Google.", 401, "unauthenticated")
         if session_user.role != "student":
             raise ApiError("Only student accounts can complete student onboarding.", 403, "role_mismatch")
-        email = session_user.email.lower()
+        email = normalize_email(session_user.email)
         uid = session_user.firebase_uid
-
-    name = (payload.name or "").strip()
-    register_number = normalize_register_number(payload.register_number)
-    department = (payload.department or "").strip()
-    section = (payload.section or "").strip() or None
-    phone_number = (payload.phone_number or "").strip() or None
-    linkedin_url = (payload.linkedin_url or "").strip() or None
-    github_url = (payload.github_url or "").strip() or None
-    leetcode_url = (payload.leetcode_url or "").strip() or None
-    preferred_domain = (payload.preferred_domain or "").strip() or None
-    bio = (payload.bio or "").strip() or None
-
-    if len(name) < 2:
-        raise ApiError("Please enter your full name (at least 2 characters).", 400, "invalid_name")
-    if len(register_number) < 3:
-        raise ApiError("Please enter a valid register number.", 400, "missing_register_number")
-    if not department:
-        raise ApiError("Please select or enter your department.", 400, "missing_department")
-    if payload.year is None or not (1 <= int(payload.year) <= 6):
-        raise ApiError("Please select a valid year of study (1 to 6).", 400, "invalid_year")
-    year = int(payload.year)
 
     if session_user is not None:
         user = session_user
@@ -445,6 +432,29 @@ def complete_profile(payload: CompleteProfilePayload, request: Request):
                 403,
                 "firebase_uid_mismatch",
             )
+
+    require_authorized_student_email(email)
+
+    name = (payload.name or "").strip()
+    register_number = normalize_register_number(payload.register_number)
+    department = (payload.department or "").strip()
+    section = (payload.section or "").strip() or None
+    phone_number = (payload.phone_number or "").strip() or None
+    linkedin_url = (payload.linkedin_url or "").strip() or None
+    github_url = (payload.github_url or "").strip() or None
+    leetcode_url = (payload.leetcode_url or "").strip() or None
+    preferred_domain = (payload.preferred_domain or "").strip() or None
+    bio = (payload.bio or "").strip() or None
+
+    if len(name) < 2:
+        raise ApiError("Please enter your full name (at least 2 characters).", 400, "invalid_name")
+    if len(register_number) < 3:
+        raise ApiError("Please enter a valid register number.", 400, "missing_register_number")
+    if not department:
+        raise ApiError("Please select or enter your department.", 400, "missing_department")
+    if payload.year is None or not (1 <= int(payload.year) <= 6):
+        raise ApiError("Please select a valid year of study (1 to 6).", 400, "invalid_year")
+    year = int(payload.year)
 
     if _register_number_taken(register_number, exclude_user_id=user.id if user else None):
         raise ApiError("This register number is already registered with another student.", 409, "register_number_exists")
@@ -590,7 +600,7 @@ def _register_number_taken(register_number: str, exclude_user_id: Optional[int] 
 @router.post("/register", dependencies=[Depends(rate_limit("register", 5, 3600))])
 def register(payload: RegisterPayload):
     name = (payload.name or "").strip()
-    email = (payload.email or "").strip().lower()
+    email = normalize_email(payload.email)
     password = payload.password or ""
     register_number = normalize_register_number(payload.register_number)
     phone_number = (payload.phone_number or "").strip()
@@ -605,7 +615,10 @@ def register(payload: RegisterPayload):
         raise ApiError("Please enter a valid email address.", 400, "invalid_email")
     if len(password) < 8:
         raise ApiError("Password must be at least 8 characters.", 400, "weak_password")
-    if User.query.filter_by(email=email).first():
+
+    require_authorized_student_email(email)
+
+    if User.query.filter(func.lower(User.email) == email).first():
         raise ApiError("This email is already registered.", 409, "email_exists")
     if register_number and _register_number_taken(register_number):
         raise ApiError("This register number is already registered.", 409, "register_number_exists")

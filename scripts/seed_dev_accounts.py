@@ -131,7 +131,7 @@ def _apply_assignments(user, spec):
 
 def seed(reset_passwords=False):
     from app import create_app, db, seed_domains
-    from app.models import User
+    from app.models import StudentEmailAuthorization, User
 
     app = create_app()
     with app.app_context():
@@ -167,6 +167,10 @@ def seed(reset_passwords=False):
                     user.set_password(configured_password)
 
             missing = _apply_assignments(user, spec)
+            if spec["role"] == "student":
+                auth_rec = StudentEmailAuthorization.query.filter_by(email=spec["email"].lower()).first()
+                if auth_rec is None:
+                    db.session.add(StudentEmailAuthorization(email=spec["email"].lower(), is_active=True))
             results.append(
                 {
                     "email": spec["email"],

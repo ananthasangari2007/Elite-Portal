@@ -272,5 +272,6 @@ export async function fetchMeta<T = any>(path: string, params?: Options["params"
   return {
     data: payload?.data as T,
     meta: payload?.meta as { page: number; per_page: number; total: number; pages: number },
+    summary: payload?.summary as any,
   };
 }

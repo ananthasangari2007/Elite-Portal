@@ -3,7 +3,7 @@ from fastapi.testclient import TestClient
 
 from app.models import StudentDomainEnrollment, User
 from app.database import db
-from tests.helpers import assign, domain, login, make_user, seed_domains
+from tests.helpers import assign, authorize_email, domain, login, make_user, seed_domains
 
 
 def _coordinator_client(app):
@@ -170,6 +170,8 @@ def test_roster_lookup_masks_details(client, monkeypatch):
 
 def test_register_requires_roster_membership(client, monkeypatch):
     _enable_roster(monkeypatch, ROSTER)
+    for addr in ("x@college.edu", "wrong@college.edu", "asha@college.edu", "asha2@college.edu"):
+        authorize_email(addr)
     base = {"name": "Someone", "password": "Password@1"}
     res = client.post("/api/v1/auth/register", json={**base, "email": "x@college.edu", "register_number": "999"})
     assert res.status_code == 403 and res.json()["error"]["code"] == "not_eligible"
@@ -188,6 +190,7 @@ def test_register_requires_roster_membership(client, monkeypatch):
 
 def test_register_fails_closed_when_roster_unavailable(client, monkeypatch):
     _enable_roster(monkeypatch, unavailable=True)
+    authorize_email("a@college.edu")
     res = client.post("/api/v1/auth/register", json={"name": "A B", "email": "a@college.edu",
                                                      "password": "Password@1", "register_number": "952021104001"})
     assert res.status_code == 503 and res.json()["error"]["code"] == "roster_unavailable"
