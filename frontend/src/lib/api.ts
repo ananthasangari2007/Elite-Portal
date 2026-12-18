@@ -150,6 +150,8 @@ const inFlightGets = new Map<string, Promise<any>>();
 
 const AUTH_EXEMPT = [
   "/auth/login",
+  "/auth/firebase-google",
+  "/auth/complete-profile",
   "/auth/logout",
   "/auth/forgot-password",
   "/auth/reset-password",

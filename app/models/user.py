@@ -13,6 +13,7 @@ class User(db.Model):
     email = db.Column(db.String(160), nullable=False, unique=True, index=True)
     role = db.Column(db.String(30), nullable=False, index=True)
     # Roles: student | coordinator | faculty | admin
+    firebase_uid = db.Column(db.String(128), unique=True, index=True)
     approval_status = db.Column(db.String(30), default="approved", nullable=False, index=True)
     password_hash = db.Column(db.String(255), nullable=False)
     is_active_account = db.Column(db.Boolean, default=True, nullable=False)

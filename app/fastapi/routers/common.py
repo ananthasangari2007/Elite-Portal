@@ -115,13 +115,47 @@ def public_config():
             "timezone": getattr(Config, "INSTITUTION_TIMEZONE", "Asia/Kolkata"),
             "max_optional_domains": int(getattr(Config, "MAX_OPTIONAL_DOMAINS", 2)),
             "login_options": [
-                {"key": "student", "label": "Student Login", "description": "Access learning, assessments, Elite Tasks, and points."},
-                {"key": "coordinator", "label": "Domain Coordinator Login", "description": "Manage domain content, learning days, assessments, and submissions."},
-                {"key": "faculty", "label": "Faculty Coordinator Login", "description": "Review grading, appeals, student requests, and point adjustments."},
+                {"key": "student", "label": "Continue with Google", "description": "Student sign-in via verified Google account."},
+                {"key": "assessment", "label": "Assessment Login", "description": "Unified workspace for Domain and Faculty Coordinators."},
                 {"key": "admin", "label": "Admin Login", "description": "Manage users, domains, platform settings, and reports."},
             ],
+            "firebase_project_id": getattr(Config, "FIREBASE_PROJECT_ID", "elite-portal-bacd9"),
             "storage": "r2" if r2_configured() else "local",
             "roster_verification": roster_enabled(),
+        }
+    )
+
+
+@router.get("/assessment/dashboard")
+def assessment_dashboard(user: User = Depends(require_roles("coordinator", "faculty", "admin"))):
+    """Unified Assessment Workspace payload with role-aware capabilities and widgets."""
+    from app.services.portal import coordinator_dashboard, faculty_dashboard
+
+    capabilities = {
+        "manage_content": user.role in {"coordinator", "admin"},
+        "manage_assessments": user.role in {"coordinator", "admin"},
+        "mark_attendance": user.role in {"coordinator", "admin"},
+        "grade_submissions": user.role in {"coordinator", "faculty", "admin"},
+        "view_students": user.role in {"coordinator", "faculty", "admin"},
+        "review_evidence": user.role in {"coordinator", "faculty", "admin"},
+        "manage_authorizations": user.role in {"coordinator", "faculty", "admin"},
+        "view_appeals": user.role in {"coordinator", "faculty", "admin"},
+        "decide_appeals": user.role in {"faculty", "admin"},
+        "request_point_adjustments": user.role in {"coordinator", "faculty", "admin"},
+        "review_point_adjustments": user.role in {"faculty", "admin"},
+        "view_analytics": user.role in {"coordinator", "faculty", "admin"},
+    }
+    return ok(
+        {
+            "role": user.role,
+            "role_label": (
+                "Domain Coordinator"
+                if user.role == "coordinator"
+                else ("Faculty Coordinator" if user.role == "faculty" else "Administrator")
+            ),
+            "capabilities": capabilities,
+            "coordinator": coordinator_dashboard(user) if user.role in {"coordinator", "admin"} else None,
+            "faculty": faculty_dashboard(user) if user.role in {"faculty", "admin"} else None,
         }
     )
 

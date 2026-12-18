@@ -65,7 +65,9 @@ export default function AppShell() {
             </div>
             <div className="leading-tight">
               <p className="text-sm font-semibold text-slate-900">Elite Portal</p>
-              <p className="text-[11px] text-slate-400">FXEC · Batch 2029</p>
+              <p className="text-[11px] text-slate-400">
+                {role === "coordinator" || role === "faculty" ? "Assessment Workspace" : "FXEC · Batch 2029"}
+              </p>
             </div>
           </Link>
           <button className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 lg:hidden" onClick={() => setMobileOpen(false)}>

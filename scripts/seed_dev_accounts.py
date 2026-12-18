@@ -57,6 +57,22 @@ DEV_ACCOUNTS = [
         "assign_domains": ["DSA", "FULLSTACK", "AIML", "EMBEDDED"],
     },
     {
+        "email": "assessment@elite.edu",
+        "name": "Assessment Coordinator",
+        "role": "coordinator",
+        "env_var": "DEV_ASSESSMENT_PASSWORD",
+        "default_password": "Assessment@123",
+        "department": "CSE",
+        "assign_domains": ["DSA", "FULLSTACK", "AIML", "EMBEDDED"],
+    },
+    {
+        "email": "admin@elite.edu",
+        "name": "Elite Portal Administrator",
+        "role": "admin",
+        "env_var": "DEV_ELITE_ADMIN_PASSWORD",
+        "default_password": "Admin@123",
+    },
+    {
         "email": "admin@example.com",
         "name": "Dev Administrator",
         "role": "admin",
@@ -175,7 +191,7 @@ def seed(reset_passwords=False):
         print(
             "\nPasswords can be overridden with DEV_STUDENT_PASSWORD, "
             "DEV_DOMAIN_COORDINATOR_PASSWORD, DEV_FACULTY_COORDINATOR_PASSWORD, "
-            "DEV_ADMIN_PASSWORD."
+            "DEV_ASSESSMENT_PASSWORD, DEV_ELITE_ADMIN_PASSWORD, DEV_ADMIN_PASSWORD."
         )
         return results
 

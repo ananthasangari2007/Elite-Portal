@@ -31,6 +31,8 @@ COOKIE_SAMESITE = (getattr(Config, "SESSION_COOKIE_SAMESITE", "Lax") or "Lax").l
 # Same exemptions the original Flask API used (pre-session endpoints).
 CSRF_EXEMPT_PATHS = {
     "/api/v1/auth/login",
+    "/api/v1/auth/firebase-google",
+    "/api/v1/auth/complete-profile",
     "/api/v1/auth/logout",
     "/api/v1/auth/forgot-password",
     "/api/v1/auth/reset-password",
