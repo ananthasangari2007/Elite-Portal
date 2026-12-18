@@ -218,3 +218,53 @@ def test_coordinator_creates_and_cancels_slots(client):
     assert [s["id"] for s in client.get("/api/v1/coordinator/slots").json()["data"]] == [slot_id]
     assert client.post(f"/api/v1/coordinator/slots/{slot_id}/cancel").status_code == 200
     assert client.get(f"/api/v1/coordinator/slots/{slot_id}/bookings").json()["data"] == []
+
+
+def test_slot_auto_closes_at_limit_and_reopens_on_cancel(client):
+    ids = _setup()
+    slot_id = _slot(ids["exam"], ids["dsa"], start_in_hours=3, capacity=1)
+    assert login(client, "s@test.com", "student").status_code == 200
+    res = _book(client, slot_id)
+    assert res.status_code == 200
+    # The confirmation carries the booked slot so the window can show it.
+    body = res.json()["data"]
+    assert body["slot"]["id"] == slot_id and body["slot"]["seats_left"] == 0
+    assert db.session.get(ExamSlot, slot_id).status == "closed"
+    assert client.get("/api/v1/student/slots").json()["data"] == []
+
+    booking_id = body["id"]
+    assert client.post(f"/api/v1/student/bookings/{booking_id}/cancel").status_code == 200
+    assert db.session.get(ExamSlot, slot_id).status == "open"
+    assert len(client.get("/api/v1/student/slots").json()["data"]) == 1
+
+
+def test_stale_open_slot_cannot_be_oversold(client):
+    ids = _setup()
+    slot_id = _slot(ids["exam"], ids["dsa"], start_in_hours=3, capacity=2)
+    # Simulates another worker having taken the last seat after this request read the slot.
+    slot = db.session.get(ExamSlot, slot_id)
+    slot.booked_count = 2
+    db.session.commit()
+    assert login(client, "s@test.com", "student").status_code == 200
+    res = _book(client, slot_id)
+    assert res.status_code == 409 and res.json()["error"]["code"] == "slot_full"
+
+
+def test_faculty_manager_opens_slot_with_limit(client):
+    ids = _setup()
+    faculty = make_user("fac@test.com", "faculty")
+    assign(faculty, domain("DSA"), "faculty")
+    assert login(client, "fac@test.com", "faculty").status_code == 200
+    now = datetime.utcnow()
+    res = client.post(
+        "/api/v1/coordinator/slots",
+        json={
+            "assessment_id": ids["exam"],
+            "starts_at": _iso(now + timedelta(hours=2)),
+            "ends_at": _iso(now + timedelta(hours=4)),
+            "capacity": 25,
+        },
+    )
+    assert res.status_code == 200, res.text
+    assert res.json()["data"]["capacity"] == 25
+    assert len(client.get("/api/v1/coordinator/slots").json()["data"]) == 1

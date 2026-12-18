@@ -28,6 +28,7 @@ export default function StudentAssessments() {
   const [instructions, setInstructions] = useState<any>(null);
   const [busy, setBusy] = useState(false);
   const [honorAccepted, setHonorAccepted] = useState(false);
+  const [otp, setOtp] = useState("");
   const navigate = useNavigate();
   const { push } = useToast();
 
@@ -65,7 +66,7 @@ export default function StudentAssessments() {
           await document.documentElement.requestFullscreen();
         } catch (_) {}
       }
-      const res = await api.post<any>(`/assessments/${id}/start`);
+      const res = await api.post<any>(`/assessments/${id}/start`, { otp: otp.trim() });
       const attemptId = res.attempt?.id ?? res.id;
       navigate(`/student/assessments/${attemptId}/take`);
     } catch (err: any) {
@@ -250,7 +251,7 @@ export default function StudentAssessments() {
             ) : instructions?.available && (instructions?.attempts_remaining > 0 || instructions?.is_authorized) ? (
               <button
                 className="btn-primary"
-                disabled={busy || !honorAccepted}
+                disabled={busy || !honorAccepted || (instructions?.requires_start_otp && otp.trim().length < 6)}
                 onClick={() => start(instructions.id)}
               >
                 <Play className="h-4 w-4" /> Start Proctored Assessment
@@ -315,6 +316,21 @@ export default function StudentAssessments() {
                       : "This assessment requires authorization or publishing."}
                   </p>
                 </div>
+              </div>
+            )}
+
+            {instructions.requires_start_otp && !instructions.active_attempt_id && (
+              <div className="rounded-xl border border-amber-200 bg-amber-50 p-4 space-y-2">
+                <p className="text-sm font-semibold text-amber-900">Enter the start OTP</p>
+                <p className="text-xs text-amber-800">Your assessment manager shares this code from the assessment portal.</p>
+                <input
+                  className="input max-w-[12rem] tracking-[0.4em] text-center font-mono"
+                  inputMode="numeric"
+                  maxLength={6}
+                  placeholder="000000"
+                  value={otp}
+                  onChange={(e) => setOtp(e.target.value.replace(/\D/g, ""))}
+                />
               </div>
             )}
 

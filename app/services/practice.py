@@ -357,7 +357,7 @@ def run_practice_code(
     if mode == "samples":
         result = run_sample_cases(lang, code_text, question)
     else:
-        result = run_code(lang, code_text, stdin=stdin_text, timeout_seconds=5.0)
+        result = run_code(lang, code_text, stdin=stdin_text, timeout_seconds=5.0, clip=True)
         result["mode"] = "custom"
     sub = _upsert_submission(student_id, question.id, lang, code_text)
     sub.last_run_at = now_utc()
@@ -417,7 +417,7 @@ def submit_practice_code(
 
 def run_free_compiler(language: Optional[str], code: Optional[str], stdin: Optional[str] = "") -> dict:
     lang, code_text, stdin_text = validate_code_payload(language, code, stdin=stdin)
-    return run_code(lang, code_text, stdin=stdin_text, timeout_seconds=5.0)
+    return run_code(lang, code_text, stdin=stdin_text, timeout_seconds=5.0, clip=True)
 
 
 def _parse_int(

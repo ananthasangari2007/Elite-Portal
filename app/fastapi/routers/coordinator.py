@@ -4,6 +4,7 @@ from __future__ import annotations
 import csv
 import io
 import logging
+import secrets
 from datetime import datetime, timedelta
 from typing import Any, List, Optional
 
@@ -165,9 +166,32 @@ def _assessment_or_404(user: User, assessment_id: int) -> Assessment:
     return assessment
 
 
+def _otp_payload(a: Assessment) -> dict:
+    return {"start_otp": a.start_otp, "finish_otp": a.finish_otp}
+
+
+@router.get("/assessments/{assessment_id}/otp")
+def get_assessment_otp(assessment_id: int, user: User = Depends(require_roles("coordinator", "faculty", "admin"))):
+    return ok(_otp_payload(_assessment_or_404(user, assessment_id)))
+
+
+@router.post("/assessments/{assessment_id}/otp")
+def generate_assessment_otp(
+    assessment_id: int, user: User = Depends(require_roles("coordinator", "faculty", "admin"))
+):
+    """Issue fresh start and finish codes. Re-issuing invalidates the old ones."""
+    a = _assessment_or_404(user, assessment_id)
+    a.start_otp = f"{secrets.randbelow(10**6):06d}"
+    a.finish_otp = f"{secrets.randbelow(10**6):06d}"
+    db.session.commit()
+    return ok(_otp_payload(a))
+
+
 def _apply_questions(assessment: Assessment, questions_payload: list):
     for q_index, q in enumerate(questions_payload, start=1):
-        qtype = (q.get("question_type") or "mcq").strip().lower()
+        # The builder nests constraints, samples and test cases under `coding`.
+        q = {**q, **(q.get("coding") or {})}
+        qtype =(q.get("question_type") or "mcq").strip().lower()
         if qtype not in {"mcq", "coding"}:
             raise ApiError("Question type must be mcq or coding.", 400, "invalid_question")
         text = (q.get("question_text") or "").strip()

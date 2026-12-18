@@ -35,6 +35,7 @@ export default function AssessmentBuilder() {
   const [domainId, setDomainId] = useState<string>("");
   const [assessments, setAssessments] = useState<any[]>([]);
   const [loading, setLoading] = useState(false);
+  const [otps, setOtps] = useState<{ id: number; start_otp: string | null; finish_otp: string | null } | null>(null);
   const [showModal, setShowModal] = useState(false);
   const [batchCount, setBatchCount] = useState<number>(5);
   const [form, setForm] = useState({
@@ -232,6 +233,25 @@ export default function AssessmentBuilder() {
     }
   }
 
+  // Issuing again replaces both codes, so the old ones stop working.
+  async function issueOtp(id: number) {
+    try {
+      const res = await api.post<any>(`/coordinator/assessments/${id}/otp`);
+      setOtps({ id, ...res });
+    } catch (e: any) {
+      push(e.message, "error");
+    }
+  }
+
+  async function showOtp(id: number) {
+    try {
+      const res = await api.get<any>(`/coordinator/assessments/${id}/otp`);
+      setOtps({ id, ...res });
+    } catch (e: any) {
+      push(e.message, "error");
+    }
+  }
+
   async function close(id: number) {
     try {
       await api.post(`/coordinator/assessments/${id}/close`);
@@ -327,6 +347,11 @@ export default function AssessmentBuilder() {
                     </button>
                   )}
                   {a.status === "published" && (
+                    <button className="btn-secondary !px-2.5 !py-1 text-xs" onClick={() => showOtp(a.id)}>
+                      OTPs
+                    </button>
+                  )}
+                  {a.status === "published" && (
                     <button className="btn-secondary !px-2.5 !py-1 text-xs" onClick={() => close(a.id)}>
                       Close
                     </button>
@@ -337,6 +362,35 @@ export default function AssessmentBuilder() {
           ))}
         </div>
       )}
+
+      <Modal
+        open={!!otps}
+        onClose={() => setOtps(null)}
+        title="Assessment OTPs"
+        subtitle="Read the start OTP out when students may begin, and the finish OTP near the end."
+        size="sm"
+        footer={
+          <>
+            <button className="btn-secondary" onClick={() => otps && issueOtp(otps.id)}>
+              {otps?.start_otp ? "Generate new codes" : "Generate codes"}
+            </button>
+            <button className="btn-primary" onClick={() => setOtps(null)}>Done</button>
+          </>
+        }
+      >
+        {otps && (
+          <div className="grid grid-cols-2 gap-3 text-center">
+            <div className="rounded-xl bg-slate-50 p-3">
+              <p className="text-xs font-semibold uppercase text-slate-500">Start</p>
+              <p className="mt-1 font-mono text-2xl tracking-widest">{otps.start_otp || "none"}</p>
+            </div>
+            <div className="rounded-xl bg-slate-50 p-3">
+              <p className="text-xs font-semibold uppercase text-slate-500">Finish</p>
+              <p className="mt-1 font-mono text-2xl tracking-widest">{otps.finish_otp || "none"}</p>
+            </div>
+          </div>
+        )}
+      </Modal>
 
       {/* Assessment Creator Modal */}
       <Modal
@@ -796,6 +850,11 @@ export default function AssessmentBuilder() {
                           + Add Test Case
                         </button>
                       </div>
+                      <p className="text-xs text-slate-500">
+                        Web (HTML/CSS/JS) questions: put one check per line in Input and leave Expected Output empty.
+                        Checks: <code>exists form</code>, <code>exists input[type=email]</code>, <code>count input 2</code>,{" "}
+                        <code>text h1 Portfolio</code>, <code>label Email</code>, <code>contains Hello</code>, <code>source display:flex</code> (raw HTML incl. CSS, JS, React).
+                      </p>
                       {q.coding.test_cases.map((tc: any, ti: number) => (
                         <div
                           key={ti}
@@ -821,6 +880,18 @@ export default function AssessmentBuilder() {
                               setQuestions(nq);
                             }}
                           />
+                          <label className="flex items-center gap-2 text-xs text-slate-600 sm:col-span-2">
+                            <input
+                              type="checkbox"
+                              checked={!!tc.is_sample}
+                              onChange={(e) => {
+                                const nq = [...questions];
+                                nq[i].coding.test_cases[ti].is_sample = e.target.checked;
+                                setQuestions(nq);
+                              }}
+                            />
+                            Sample (students can run this case before submitting)
+                          </label>
                         </div>
                       ))}
                     </div>

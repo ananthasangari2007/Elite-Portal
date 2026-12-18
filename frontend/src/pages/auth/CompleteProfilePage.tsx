@@ -149,7 +149,9 @@ export default function CompleteProfilePage() {
         leetcode_url: leetcodeUrl.trim() || undefined,
         remember: true,
       });
-      navigate(PORTAL_HOME[completedUser.role], { replace: true });
+      // New students pick their domains (up to 2 optional) right after the profile step.
+      const needsDomains = completedUser.role === "student" && !completedUser.domain_selection_completed;
+      navigate(needsDomains ? "/student/domains" : PORTAL_HOME[completedUser.role], { replace: true });
     } catch (err: any) {
       setError(err?.message || "Could not save your profile. Please try again.");
     } finally {

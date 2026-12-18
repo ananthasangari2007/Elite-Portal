@@ -22,6 +22,9 @@ class Assessment(db.Model):
     total_marks = db.Column(db.Integer, default=0, nullable=False)
     time_limit_minutes = db.Column(db.Integer)
     max_attempts = db.Column(db.Integer, default=1, nullable=False)
+    # Codes the assessment manager reads out; null means no OTP gate. Never sent to students.
+    start_otp = db.Column(db.String(8))
+    finish_otp = db.Column(db.String(8))
     shuffle_options = db.Column(db.Boolean, default=False, nullable=False)
     shuffle_questions = db.Column(db.Boolean, default=False, nullable=False)
     show_results_after = db.Column(db.String(30), default="submission")
@@ -46,7 +49,7 @@ class Assessment(db.Model):
 
     @property
     def is_available(self):
-        if self.status != "published":
+        if self.status not in ("published", "scheduled"):
             return False
         now = datetime.utcnow()
         if self.scheduled_start and now < self.scheduled_start:

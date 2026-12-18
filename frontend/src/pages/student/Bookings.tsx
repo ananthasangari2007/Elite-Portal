@@ -4,7 +4,7 @@ import { CalendarClock, CalendarPlus, Play, Users } from "lucide-react";
 import { useApi } from "../../lib/hooks";
 import { api } from "../../lib/api";
 import { formatDateTime } from "../../lib/format";
-import { Badge, Card, EmptyState, Field, PageHeader, PageLoader, Tabs } from "../../components/ui";
+import { Badge, Card, EmptyState, Field, Modal, PageHeader, PageLoader, Tabs } from "../../components/ui";
 import { useToast } from "../../components/ui/Toast";
 
 interface SlotInfo {
@@ -46,6 +46,7 @@ export default function Bookings() {
   const [domainId, setDomainId] = useState("");
   const [date, setDate] = useState("");
   const [busy, setBusy] = useState<number | null>(null);
+  const [confirmed, setConfirmed] = useState<SlotInfo | null>(null);
 
   const bookings = useApi<BookingsData>("/student/bookings");
   const slots = useApi<SlotInfo[]>("/student/slots", {
@@ -57,8 +58,10 @@ export default function Bookings() {
   async function act(id: number, path: string, success: string) {
     setBusy(id);
     try {
-      await api.post(path);
-      push(success, "success");
+      const res = await api.post<{ slot?: SlotInfo }>(path);
+      // Booking returns the slot; show it as the confirmation window.
+      if (res?.slot) setConfirmed(res.slot);
+      else push(success, "success");
       bookings.reload();
       slots.reload();
     } catch (err: any) {
@@ -75,6 +78,22 @@ export default function Bookings() {
 
   return (
     <div>
+      <Modal
+        open={!!confirmed}
+        onClose={() => setConfirmed(null)}
+        title="Slot booked"
+        subtitle="Your seat is confirmed."
+        size="sm"
+        footer={<button className="btn-primary" onClick={() => setConfirmed(null)}>Done</button>}
+      >
+        {confirmed && (
+          <div className="space-y-1 text-sm text-slate-700">
+            <p className="font-medium">{confirmed.assessment_title}</p>
+            <p>{confirmed.domain}</p>
+            <p>{formatDateTime(confirmed.starts_at)} to {formatDateTime(confirmed.ends_at)}</p>
+          </div>
+        )}
+      </Modal>
       <PageHeader
         title="My Bookings"
         subtitle="Book an exam slot, then start the assessment while your slot is open."

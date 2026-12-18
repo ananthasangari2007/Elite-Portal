@@ -328,6 +328,9 @@ def assessment_public(assessment, include_questions: bool = False, include_answe
         "instructions": assessment.instructions,
         "available": assessment.is_available,
         "question_count": len(assessment.questions),
+        # Flags only; the codes themselves stay staff-side.
+        "requires_start_otp": bool(assessment.start_otp),
+        "requires_finish_otp": bool(assessment.finish_otp),
         "published_at": iso(assessment.published_at),
         "created_at": iso(assessment.created_at),
     }

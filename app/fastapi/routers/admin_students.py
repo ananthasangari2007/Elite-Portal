@@ -19,6 +19,7 @@ from app.models import (
     StudentEmailAuthorization,
     User,
 )
+from config import Config
 from app.services.portal import audit, domain_progress, now_utc, points_breakdown
 from app.services.student_authorization import (
     authorization_summary,
@@ -629,3 +630,54 @@ def student_detail(
             },
         }
     )
+
+
+class StudentDomainsPayload(BaseModel):
+    domain_ids: list[int] = []
+
+
+@router.put("/students/{student_id:int}/domains")
+def set_student_domains(
+    student_id: int,
+    payload: StudentDomainsPayload,
+    current_user: User = Depends(require_roles("admin")),
+):
+    """Admin override of a student's domains; bypasses the student-side lock."""
+    student = db.session.get(User, student_id)
+    if student is None or student.role != "student":
+        raise ApiError("Student not found.", 404, "not_found")
+
+    requested = set(payload.domain_ids)
+    active = {d.id: d for d in Domain.query.filter_by(is_active=True).all()}
+    if not requested <= set(active):
+        raise ApiError("One or more selected domains are unavailable.", 400, "invalid_domains")
+    compulsory = {i for i, d in active.items() if d.is_compulsory}
+    desired = requested | compulsory
+    max_optional = int(getattr(Config, "MAX_OPTIONAL_DOMAINS", 2))
+    if len(desired - compulsory) > max_optional:
+        raise ApiError(f"At most {max_optional} optional domains.", 400, "too_many_optional")
+
+    rows = {e.domain_id: e for e in StudentDomainEnrollment.query.filter_by(student_id=student.id).all()}
+    before = sorted(i for i, e in rows.items() if e.is_active)
+    now = now_utc()
+    for domain_id in desired:
+        row = rows.get(domain_id)
+        if row is None:
+            db.session.add(StudentDomainEnrollment(student_id=student.id, domain_id=domain_id, is_active=True, enrolled_at=now))
+        else:
+            row.is_active = True
+    for domain_id, row in rows.items():
+        if domain_id not in desired:
+            row.is_active = False
+    student.domain_selection_completed = True
+    audit(
+        current_user.id,
+        "student.domains_edit",
+        target_type="User",
+        target_id=student.id,
+        description=f"Admin set domains for {student.email}",
+        old_value={"domain_ids": before},
+        new_value={"domain_ids": sorted(desired)},
+    )
+    db.session.commit()
+    return ok({"domain_ids": sorted(desired)})

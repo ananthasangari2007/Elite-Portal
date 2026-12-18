@@ -172,7 +172,7 @@ export default function CoordinatorSlots() {
               <input type="datetime-local" className="input" value={form.ends_at} onChange={(e) => setForm({ ...form, ends_at: e.target.value })} />
             </Field>
           </div>
-          <Field label="Capacity">
+          <Field label="Seat limit (slot closes automatically when full)">
             <input type="number" min={1} max={500} className="input" value={form.capacity} onChange={(e) => setForm({ ...form, capacity: e.target.value })} />
           </Field>
         </div>

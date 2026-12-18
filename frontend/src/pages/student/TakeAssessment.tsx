@@ -347,10 +347,12 @@ export default function TakeAssessment() {
   const [submitting, setSubmitting] = useState(false);
   const [result, setResult] = useState<any>(null);
   const [remaining, setRemaining] = useState<number | null>(null);
+  const [finishOtp, setFinishOtp] = useState("");
   const [showSubmitModal, setShowSubmitModal] = useState(false);
   const [showExitModal, setShowExitModal] = useState(false);
 
   const submittedRef = useRef(false);
+  const needsFinishOtp = !!data?.assessment?.requires_finish_otp;
   const isPromptingProctorRef = useRef(false);
   // Armed once the gate first passes, so granting permissions during setup can never end a test.
   const armedRef = useRef(false);
@@ -683,11 +685,18 @@ export default function TakeAssessment() {
 
   async function submit() {
     if (submitting) return;
+    // Time-up auto-submit sends no OTP; the server skips it once the deadline passes.
+    const timeUp = remaining != null && remaining <= 0;
+    const sendOtp = needsFinishOtp && !timeUp;
+    if (sendOtp && finishOtp.trim().length < 6) {
+      push("Enter the finish OTP from your assessment manager.", "error");
+      return;
+    }
     submittedRef.current = true;
     setSubmitting(true);
     setShowSubmitModal(false);
     try {
-      const res = await api.post<any>(`/attempts/${attemptId}/submit`);
+      const res = await api.post<any>(`/attempts/${attemptId}/submit`, sendOtp ? { otp: finishOtp.trim() } : {});
       push("Assessment submitted successfully.", "success");
       setResult(res.attempt);
       invalidateCache("/student");
@@ -1720,6 +1729,26 @@ export default function TakeAssessment() {
                 Attention: You still have <strong>{unansweredCount} unanswered question(s)</strong>.
               </span>
             </div>
+          )}
+
+          {needsFinishOtp && (
+            remaining != null && remaining <= 600 ? (
+              <div className="space-y-2">
+                <p className="text-xs font-semibold text-slate-700">Finish OTP (from your assessment manager)</p>
+                <input
+                  className="input max-w-[12rem] tracking-[0.4em] text-center font-mono"
+                  inputMode="numeric"
+                  maxLength={6}
+                  placeholder="000000"
+                  value={finishOtp}
+                  onChange={(e) => setFinishOtp(e.target.value.replace(/\D/g, ""))}
+                />
+              </div>
+            ) : (
+              <p className="rounded-xl bg-slate-100 p-3 text-xs text-slate-600">
+                Finishing needs an OTP, which opens in the last 10 minutes of the assessment.
+              </p>
+            )
           )}
 
           <p className="text-xs text-slate-500">

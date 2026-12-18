@@ -4,6 +4,7 @@ from __future__ import annotations
 import hashlib
 import logging
 import random
+import secrets
 from datetime import timedelta
 from typing import Any, List, Optional
 
@@ -166,6 +167,17 @@ def _require_domain(user: User, domain_id: int):
         raise ApiError("You are not enrolled in this domain.", 403, "not_enrolled")
 
 
+class OtpPayload(BaseModel):
+    otp: Optional[str] = None
+
+
+FINISH_OTP_WINDOW = timedelta(minutes=10)
+
+
+def _otp_matches(expected: str, given: Optional[str]) -> bool:
+    return bool(given) and secrets.compare_digest(expected.encode(), str(given).strip().encode())
+
+
 def _attempt_deadline(attempt: AssessmentAttempt):
     candidates = []
     if attempt.assessment.time_limit_minutes:
@@ -233,7 +245,8 @@ def _student_assessment_access(assessment: Assessment, student_id: int):
     attempts_remaining = max(total_allowed_attempts - completed_count, 0)
 
     lock_reason = None
-    if assessment.status != "published" and not has_proctor_open:
+    # "scheduled" is a published assessment with a window; the window checks below gate it.
+    if assessment.status not in ("published", "scheduled") and not has_proctor_open:
         lock_reason = "not_published"
     elif assessment.scheduled_start and now < assessment.scheduled_start and not has_student_unlock and not has_proctor_open:
         lock_reason = "scheduled_countdown"
@@ -684,7 +697,12 @@ def assessment_instructions(assessment_id: int, user: User = Depends(require_rol
 
 
 @router.post("/assessments/{assessment_id}/start")
-def start_attempt(assessment_id: int, request: Request, user: User = Depends(require_roles("student"))):
+def start_attempt(
+    assessment_id: int,
+    request: Request,
+    payload: Optional[OtpPayload] = None,
+    user: User = Depends(require_roles("student")),
+):
     assessment = db.session.get(Assessment, assessment_id)
     if assessment is None:
         raise ApiError("Assessment not found.", 404, "not_found")
@@ -695,6 +713,9 @@ def start_attempt(assessment_id: int, request: Request, user: User = Depends(req
     ).first()
     if existing:
         return ok(_attempt_payload(existing, resumed=True))
+
+    if assessment.start_otp and not _otp_matches(assessment.start_otp, payload.otp if payload else None):
+        raise ApiError("Enter the start OTP from your assessment manager.", 403, "otp_invalid")
 
     accessible, lock_reason, remaining, used_count, auths = _student_assessment_access(assessment, user.id)
     if not accessible:
@@ -767,12 +788,24 @@ def save_answer(attempt_id: int, payload: SaveAnswerPayload, user: User = Depend
 
 
 @router.post("/attempts/{attempt_id}/submit")
-def submit_attempt(attempt_id: int, user: User = Depends(require_roles("student"))):
+def submit_attempt(
+    attempt_id: int, payload: Optional[OtpPayload] = None, user: User = Depends(require_roles("student"))
+):
     attempt = db.session.get(AssessmentAttempt, attempt_id)
     if attempt is None or attempt.student_id != user.id:
         raise ApiError("Attempt not found.", 404, "not_found")
     if attempt.status != "in_progress":
         return ok({"attempt": attempt_public(attempt), "already_submitted": True})
+
+    # Time-up submits (auto-submit) skip the OTP; early finish needs the manager's code,
+    # and the code only opens for the last 10 minutes.
+    finish_otp = attempt.assessment.finish_otp
+    deadline = _attempt_deadline(attempt)
+    if finish_otp and not (deadline and now_utc() > deadline):
+        if deadline and deadline - now_utc() > FINISH_OTP_WINDOW:
+            raise ApiError("Finishing opens in the last 10 minutes.", 403, "otp_not_open")
+        if not _otp_matches(finish_otp, payload.otp if payload else None):
+            raise ApiError("Enter the finish OTP from your assessment manager.", 403, "otp_invalid")
 
     score = 0
     for answer in attempt.answers:
@@ -858,7 +891,7 @@ def run_code_test(attempt_id: int, payload: RunCodePayload, user: User = Depends
         if question is None or question.assessment_id != attempt.assessment_id:
             raise ApiError("Question not found.", 404, "not_found")
         return ok(run_sample_cases(language, code, question, fall_back_to_fields=True))
-    result = run_code(language, code, stdin=stdin, timeout_seconds=5.0)
+    result = run_code(language, code, stdin=stdin, timeout_seconds=5.0, clip=True)
     result["mode"] = "custom"
     return ok(result)
 

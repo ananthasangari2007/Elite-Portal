@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from datetime import datetime
 
-from sqlalchemy import func
+from sqlalchemy import func, update
 
 from app import db
 from app.fastapi.auth import ApiError
@@ -16,7 +16,7 @@ from app.fastapi.utils import iso
 from app.models.assessment import Assessment, AssessmentAttempt
 from app.models.slot import ExamSlot, SlotBooking
 from app.services.portal import (
-    can_manage_domain,
+    domain_ids_for,
     enrolled_domain_ids,
     ist_day_bounds_utc,
     now_utc,
@@ -26,8 +26,41 @@ from app.services.portal import (
 MAX_CAPACITY = 500
 
 
-def _active_count(slot_id: int) -> int:
-    return SlotBooking.query.filter_by(slot_id=slot_id, status="booked").count()
+def _claim_seat(slot_id: int) -> bool:
+    """Take one seat atomically. The WHERE clause is the guard, so concurrent requests cannot oversell."""
+    claimed = db.session.execute(
+        update(ExamSlot)
+        .where(ExamSlot.id == slot_id, ExamSlot.status == "open", ExamSlot.booked_count < ExamSlot.capacity)
+        .values(booked_count=ExamSlot.booked_count + 1)
+    ).rowcount
+    if claimed:
+        # Close in the same transaction once the last seat goes.
+        db.session.execute(
+            update(ExamSlot)
+            .where(ExamSlot.id == slot_id, ExamSlot.booked_count >= ExamSlot.capacity)
+            .values(status="closed")
+        )
+    return bool(claimed)
+
+
+def _free_seat(slot_id: int) -> None:
+    db.session.execute(
+        update(ExamSlot)
+        .where(ExamSlot.id == slot_id, ExamSlot.booked_count > 0)
+        .values(booked_count=ExamSlot.booked_count - 1)
+    )
+    db.session.execute(
+        update(ExamSlot)
+        .where(ExamSlot.id == slot_id, ExamSlot.status == "closed", ExamSlot.booked_count < ExamSlot.capacity)
+        .values(status="open")
+    )
+
+
+def can_manage_slots(user, domain_id: int) -> bool:
+    """Assessment managers (coordinators and faculty) manage slots for their assigned domains."""
+    if user.role == "admin":
+        return True
+    return user.role in ("coordinator", "faculty") and domain_id in domain_ids_for(user, user.role)
 
 
 def _attempted_assessment_ids(student_id: int, assessment_ids: list[int]) -> set[int]:
@@ -49,7 +82,7 @@ def booking_state(slot: ExamSlot, attempted: bool, now: datetime) -> str:
 
 
 def slot_public(slot: ExamSlot, booked: int | None = None) -> dict:
-    booked = _active_count(slot.id) if booked is None else booked
+    booked = slot.booked_count if booked is None else booked
     return {
         "id": slot.id,
         "domain_id": slot.domain_id,
@@ -139,7 +172,7 @@ def open_slots(student_id: int, domain_id: int | None = None, day: datetime | No
 
 def book_slot(student_id: int, slot_id: int) -> SlotBooking:
     slot = db.session.get(ExamSlot, slot_id)
-    if slot is None or slot.status != "open":
+    if slot is None or slot.status not in ("open", "closed"):
         raise ApiError("Slot not found.", 404, "not_found")
     if slot.domain_id not in enrolled_domain_ids(student_id):
         raise ApiError("You are not enrolled in this domain.", 403, "not_enrolled")
@@ -155,7 +188,8 @@ def book_slot(student_id: int, slot_id: int) -> SlotBooking:
     booking = SlotBooking.query.filter_by(slot_id=slot_id, student_id=student_id).first()
     if booking and booking.status == "booked":
         raise ApiError("You already booked this slot.", 409, "already_booked")
-    if _active_count(slot_id) >= slot.capacity:
+    if slot.status == "closed" or slot.booked_count >= slot.capacity or not _claim_seat(slot_id):
+        db.session.rollback()
         raise ApiError("This slot is full.", 409, "slot_full")
 
     if booking:
@@ -176,6 +210,7 @@ def cancel_booking(student_id: int, booking_id: int) -> None:
     if now_utc() >= booking.slot.starts_at:
         raise ApiError("A started slot cannot be cancelled.", 409, "slot_started")
     booking.status = "cancelled"
+    _free_seat(booking.slot_id)
     db.session.commit()
 
 
@@ -184,7 +219,7 @@ def create_slot(user, payload: dict) -> ExamSlot:
     assessment = db.session.get(Assessment, payload["assessment_id"])
     if assessment is None:
         raise ApiError("Assessment not found.", 404, "not_found")
-    if not can_manage_domain(user, assessment.domain_id):
+    if not can_manage_slots(user, assessment.domain_id):
         raise ApiError("You do not manage this domain.", 403, "forbidden")
     if assessment.status not in ("published", "scheduled"):
         raise ApiError("Publish the assessment before opening slots for it.", 400, "assessment_not_published")
@@ -214,7 +249,7 @@ def _managed_slot(user, slot_id: int) -> ExamSlot:
     slot = db.session.get(ExamSlot, slot_id)
     if slot is None:
         raise ApiError("Slot not found.", 404, "not_found")
-    if not can_manage_domain(user, slot.domain_id):
+    if not can_manage_slots(user, slot.domain_id):
         raise ApiError("You do not manage this domain.", 403, "forbidden")
     return slot
 
