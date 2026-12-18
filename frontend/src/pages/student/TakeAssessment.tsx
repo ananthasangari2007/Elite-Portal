@@ -35,6 +35,14 @@ import { cachedSettings } from "../../lib/preferences";
 
 const CodeEditor = lazy(() => import("../../components/ui/CodeEditor"));
 
+interface IntegrityResponse {
+  action: "ok" | "warn" | "terminated";
+  warnings_used: number;
+  warnings_left: number;
+  reason: string | null;
+  already_ended: boolean;
+}
+
 // Compilers without a CodeMirror mode fall back to C-like highlighting.
 function editorLanguage(lang: string) {
   if (lang === "python3" || lang === "python") return "python";
@@ -330,19 +338,23 @@ export default function TakeAssessment() {
   const [paletteDrawerOpen, setPaletteDrawerOpen] = useState(false);
   const [cursorPos, setCursorPos] = useState({ line: 1, col: 1 });
 
-  // Proctoring streams & status
+  // Proctoring: the test shows only while the screen is shared and the page is fullscreen.
   const [screenActive, setScreenActive] = useState(false);
-  const [proctoringStarted, setProctoringStarted] = useState(false);
+  const [isFullscreen, setIsFullscreen] = useState(() => !!document.fullscreenElement);
+  const [warningsLeft, setWarningsLeft] = useState<number | null>(null);
+  const [endedReason, setEndedReason] = useState<string | null>(null);
 
   const [submitting, setSubmitting] = useState(false);
   const [result, setResult] = useState<any>(null);
   const [remaining, setRemaining] = useState<number | null>(null);
-  const [warnings, setWarnings] = useState(0);
   const [showSubmitModal, setShowSubmitModal] = useState(false);
   const [showExitModal, setShowExitModal] = useState(false);
 
   const submittedRef = useRef(false);
   const isPromptingProctorRef = useRef(false);
+  // Armed once the gate first passes, so granting permissions during setup can never end a test.
+  const armedRef = useRef(false);
+  const reportedRef = useRef<Record<string, boolean>>({});
   const screenVideoRef = useRef<HTMLVideoElement | null>(null);
   const screenStreamRef = useRef<MediaStream | null>(null);
   const dropdownRef = useRef<HTMLDivElement | null>(null);
@@ -401,7 +413,7 @@ export default function TakeAssessment() {
 
   // Countdown Timer & Safe Auto-Submit
   useEffect(() => {
-    if (!data?.deadline || data.finished) return;
+    if (!data?.deadline || data.finished || endedReason) return;
     const deadline = new Date(data.deadline).getTime();
     const tick = () => {
       const diff = Math.max(0, Math.floor((deadline - Date.now()) / 1000));
@@ -415,7 +427,7 @@ export default function TakeAssessment() {
     tick();
     const t = setInterval(tick, 1000);
     return () => clearInterval(t);
-  }, [data?.deadline, data?.finished]);
+  }, [data?.deadline, data?.finished, endedReason]);
 
   // Screen share only; the camera is deferred because many lab machines have none.
   async function startProctoring() {
@@ -436,10 +448,14 @@ export default function TakeAssessment() {
           }
           setScreenActive(true);
 
+          // A returned share may be lost (and reported) again.
+          reportedRef.current.screen_share_stopped = false;
+
           const screenTrack = screenStream.getVideoTracks()[0];
           if (screenTrack) {
             screenTrack.onended = () => {
               setScreenActive(false);
+              report("screen_share_stopped");
             };
           }
         }
@@ -449,17 +465,63 @@ export default function TakeAssessment() {
     }
 
     isPromptingProctorRef.current = false;
-    setProctoringStarted(true);
   }
+
+  function stopStreams() {
+    screenStreamRef.current?.getTracks().forEach((t) => t.stop());
+    if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
+  }
+
+  function endTest(reason: string) {
+    armedRef.current = false;
+    submittedRef.current = true;
+    setEndedReason(reason);
+    stopStreams();
+    invalidateCache("/student");
+  }
+
+  // Each loss is reported once; the server decides warn or terminate.
+  async function report(event: string) {
+    if (!armedRef.current || reportedRef.current[event]) return;
+    reportedRef.current[event] = true;
+    try {
+      const res = await api.post<IntegrityResponse>(`/attempts/${attemptId}/integrity`, { event });
+      if (res.action === "terminated") endTest(res.reason || event);
+      else if (res.action === "warn") setWarningsLeft(res.warnings_left);
+    } catch {
+      // Unrecorded loss: let the next occurrence try again.
+      reportedRef.current[event] = false;
+    }
+  }
+
+  const gatePassed = screenActive && isFullscreen;
+  useEffect(() => {
+    if (gatePassed && !data?.finished) armedRef.current = true;
+  }, [gatePassed, data?.finished]);
 
   useEffect(() => {
     if (data?.finished) return;
-    startProctoring();
-
+    const onFullscreen = () => {
+      const fs = !!document.fullscreenElement;
+      setIsFullscreen(fs);
+      if (!fs) report("fullscreen_exit");
+    };
+    const onVisibility = () => {
+      if (document.visibilityState === "hidden") report("tab_hidden");
+    };
+    // Reload and close are not violations; stop reporting before the page goes.
+    const onUnload = () => {
+      armedRef.current = false;
+    };
+    document.addEventListener("fullscreenchange", onFullscreen);
+    document.addEventListener("visibilitychange", onVisibility);
+    window.addEventListener("beforeunload", onUnload);
     return () => {
-      if (screenStreamRef.current) {
-        screenStreamRef.current.getTracks().forEach((t) => t.stop());
-      }
+      document.removeEventListener("fullscreenchange", onFullscreen);
+      document.removeEventListener("visibilitychange", onVisibility);
+      window.removeEventListener("beforeunload", onUnload);
+      armedRef.current = false;
+      stopStreams();
     };
   }, [data?.finished]);
 
@@ -717,6 +779,87 @@ export default function TakeAssessment() {
     );
   }
 
+  if (endedReason) {
+    return (
+      <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950 px-4 text-slate-100">
+        <div role="alert" className="w-full max-w-lg rounded-3xl border border-rose-800/60 bg-slate-900 p-8 text-center shadow-2xl">
+          <div className="mx-auto flex h-16 w-16 items-center justify-center rounded-2xl bg-rose-500/15 text-rose-400">
+            <ShieldAlert className="h-8 w-8" />
+          </div>
+          <h2 className="mt-5 text-2xl font-bold text-white">Test ended</h2>
+          <p className="mt-2 text-sm text-slate-300">{endedReason}</p>
+          <p className="mt-1 text-sm text-slate-400">Your score for this attempt is 0.</p>
+          <div className="mt-8 flex flex-col gap-2 sm:flex-row">
+            <Link
+              to={`/student/results/${attemptId}`}
+              className="flex-1 rounded-xl bg-brand-600 px-5 py-3 text-sm font-semibold text-white hover:bg-brand-500 transition"
+            >
+              View result
+            </Link>
+            <Link
+              to="/student/assessments"
+              className="flex-1 rounded-xl border border-slate-700 px-5 py-3 text-sm font-semibold text-slate-200 hover:bg-slate-800 transition"
+            >
+              Back to assessments
+            </Link>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  if (!gatePassed) {
+    return (
+      <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950 px-4 text-slate-100">
+        <div className="w-full max-w-lg rounded-3xl border border-slate-800 bg-slate-900 p-8 shadow-2xl">
+          <h2 className="text-xl font-bold text-white">
+            {armedRef.current ? "Restore proctoring to continue" : "Grant these to begin"}
+          </h2>
+          <p className="mt-2 text-sm text-slate-400">
+            The test shows only while your entire screen is shared and the page is fullscreen. Leaving fullscreen or
+            switching tabs ends the test.
+          </p>
+          {warningsLeft != null && (
+            <p role="alert" className="mt-3 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-200">
+              Screen share stopped. {warningsLeft} warning{warningsLeft === 1 ? "" : "s"} left; the next loss after that ends the test.
+            </p>
+          )}
+          <div className="mt-6 space-y-3">
+            <button
+              onClick={startProctoring}
+              disabled={screenActive}
+              className="flex w-full items-center justify-between rounded-xl border border-slate-700 bg-slate-800 px-4 py-3 text-sm font-semibold text-slate-100 hover:bg-slate-700 transition disabled:opacity-60"
+            >
+              <span className="inline-flex items-center gap-2">
+                <Monitor className="h-4 w-4" /> {armedRef.current ? "Share screen again" : "Share entire screen"}
+              </span>
+              {screenActive ? <Check className="h-4 w-4 text-emerald-400" /> : <ChevronRight className="h-4 w-4" />}
+            </button>
+            <button
+              onClick={() => document.documentElement.requestFullscreen().catch(() => push("Fullscreen was blocked by the browser.", "warning"))}
+              disabled={isFullscreen}
+              className="flex w-full items-center justify-between rounded-xl border border-slate-700 bg-slate-800 px-4 py-3 text-sm font-semibold text-slate-100 hover:bg-slate-700 transition disabled:opacity-60"
+            >
+              <span className="inline-flex items-center gap-2">
+                <Grid className="h-4 w-4" /> Enter fullscreen
+              </span>
+              {isFullscreen ? <Check className="h-4 w-4 text-emerald-400" /> : <ChevronRight className="h-4 w-4" />}
+            </button>
+          </div>
+          <button
+            onClick={() => {
+              armedRef.current = false;
+              navigate("/student/assessments");
+            }}
+            className="mt-6 text-xs text-slate-400 hover:text-slate-200"
+          >
+            Leave for now
+          </button>
+        </div>
+      </div>
+    );
+  }
+
   const timeLow = remaining != null && remaining <= 300; // <= 5 minutes
   const currentLang = (current && language[current.id]) || availableCompilers[0]?.id || "python";
   const currentCompilerObj = ALL_COMPILERS.find((c) => c.id === currentLang) || ALL_COMPILERS[0];
@@ -767,17 +910,23 @@ export default function TakeAssessment() {
 
         {/* Center: Proctoring Status & Countdown Timer */}
         <div className="flex items-center gap-2 sm:gap-4">
-          <div
-            className={clsx(
-              "hidden md:flex items-center gap-2 rounded-lg px-2.5 py-1 text-xs font-semibold border",
-              screenActive
-                ? "bg-emerald-500/10 text-emerald-300 border-emerald-500/30"
-                : "bg-amber-500/10 text-amber-300 border-amber-500/30"
-            )}
-          >
-            <span className={clsx("h-2 w-2 rounded-full", screenActive ? "bg-emerald-400 animate-pulse" : "bg-amber-400")} />
-            <span className="text-[11px]">{screenActive ? "Screen Shared" : "Screen Off"}</span>
-          </div>
+          {([["Screen", screenActive], ["Fullscreen", isFullscreen]] as const).map(([label, on]) => (
+            <div
+              key={label}
+              className={clsx(
+                "hidden md:flex items-center gap-2 rounded-lg px-2.5 py-1 text-xs font-semibold border",
+                on ? "bg-emerald-500/10 text-emerald-300 border-emerald-500/30" : "bg-amber-500/10 text-amber-300 border-amber-500/30"
+              )}
+            >
+              <span className={clsx("h-2 w-2 rounded-full", on ? "bg-emerald-400 animate-pulse" : "bg-amber-400")} />
+              <span className="text-[11px]">{label} {on ? "on" : "off"}</span>
+            </div>
+          ))}
+          {warningsLeft != null && (
+            <span role="status" className="hidden md:inline rounded-lg border border-amber-500/30 bg-amber-500/10 px-2.5 py-1 text-[11px] font-semibold text-amber-200">
+              {warningsLeft} warning{warningsLeft === 1 ? "" : "s"} left
+            </span>
+          )}
 
           {remaining != null && (
             <div
@@ -1584,7 +1733,10 @@ export default function TakeAssessment() {
             </button>
             <button
               className="rounded-xl bg-red-600 px-4 py-2 text-xs font-bold text-white hover:bg-red-500 transition"
-              onClick={() => navigate("/student/assessments")}
+              onClick={() => {
+                armedRef.current = false;
+                navigate("/student/assessments");
+              }}
             >
               Exit to Dashboard
             </button>
