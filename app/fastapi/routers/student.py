@@ -851,7 +851,11 @@ def submit_code(attempt_id: int, payload: SubmitCodePayload, user: User = Depend
         raise ApiError("Code is too large.", 400, "code_too_large")
 
     from app.services.code_runner import evaluate_test_cases
-    test_cases = question.test_cases.all()
+    # The model marks visible cases with is_sample; the evaluator expects is_hidden.
+    test_cases = [
+        {"input_data": tc.input_data or "", "expected_output": tc.expected_output, "is_hidden": not tc.is_sample}
+        for tc in sorted(question.test_cases, key=lambda t: (t.display_order, t.id))
+    ]
     eval_result = evaluate_test_cases(language, code, test_cases)
 
     submission = CodingSubmission.query.filter_by(attempt_id=attempt.id, question_id=question.id).first()

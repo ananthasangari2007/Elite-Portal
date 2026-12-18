@@ -97,3 +97,16 @@ def test_run_code_on_closed_attempt_still_409(client):
     res = _run(client, attempt_id, mode="samples", question_id=question_id)
     assert res.status_code == 409
     assert res.json()["error"]["code"] == "attempt_closed"
+
+
+def test_submit_code_grades_against_all_test_cases(client):
+    attempt_id, question_id = _setup(client)
+    res = client.post(
+        f"/api/v1/attempts/{attempt_id}/code",
+        json={"question_id": question_id, "language": "python", "code": ADDER},
+    )
+    assert res.status_code == 200, res.text
+    data = res.json()["data"]
+    assert data["status"] == "passed"
+    assert data["passed"] == data["total"] == 3
+    assert [r["input"] for r in data["results"]][-1] == "<Hidden>"
