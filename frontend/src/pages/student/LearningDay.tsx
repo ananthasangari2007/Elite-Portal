@@ -117,6 +117,18 @@ export default function LearningDayPage() {
             <p className="mt-2 text-sm text-slate-500">{data.completed ? "You've completed this day." : "Mark this day complete once you finish the materials."}</p>
           </Card>
 
+          {data.completed && data.level_assessment && !data.cleared && (
+            <Card title="Level assessment">
+              <p className="text-sm text-slate-600">
+                Score at least {data.level_assessment.pass_mark} to clear this level and unlock the next one.
+                {data.level_assessment.best_score != null && ` Your best so far: ${data.level_assessment.best_score}.`}
+              </p>
+              <Link to={`/student/assessments?id=${data.level_assessment.id}`} className="btn-primary mt-3">
+                <ClipboardCheck className="h-4 w-4" /> Take level assessment
+              </Link>
+            </Card>
+          )}
+
           {data.assessments?.length > 0 && (
             <Card title="Assessments for this day" pad={false}>
               <div className="divide-y divide-slate-100">

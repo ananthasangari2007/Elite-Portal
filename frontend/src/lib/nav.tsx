@@ -73,8 +73,9 @@ export const NAV: Record<Role, NavSection[]> = {
         { label: "Grading Queue", to: "/faculty/grading", icon: ShieldCheck },
         { label: "Submissions", to: "/coordinator/submissions", icon: ClipboardList },
         { label: "Exam Slots", to: "/coordinator/slots", icon: CalendarClock },
+        { label: "Elite Tasks", to: "/coordinator/tasks", icon: Target },
         { label: "Task Evidence", to: "/faculty/evidence", icon: FileSearch },
-        { label: "Authorizations", to: "/faculty/authorizations", icon: Target },
+        { label: "Authorizations", to: "/faculty/authorizations", icon: ShieldCheck },
       ],
     },
     {

@@ -28,6 +28,7 @@ export default function StudentAssessments() {
   const [instructions, setInstructions] = useState<any>(null);
   const [busy, setBusy] = useState(false);
   const [honorAccepted, setHonorAccepted] = useState(false);
+  const [otp, setOtp] = useState("");
   const navigate = useNavigate();
   const { push } = useToast();
 
@@ -53,6 +54,7 @@ export default function StudentAssessments() {
       const res = await api.get<any>(`/assessments/${id}/instructions`);
       setInstructions(res);
       setHonorAccepted(false);
+      setOtp("");
     } catch (err: any) {
       push(err.message, "error");
     }
@@ -67,7 +69,7 @@ export default function StudentAssessments() {
           await document.documentElement.requestFullscreen();
         } catch (_) {}
       }
-      const res = await api.post<any>(`/assessments/${id}/start`);
+      const res = await api.post<any>(`/assessments/${id}/start`, { otp: otp.trim() });
       const attemptId = res.attempt?.id ?? res.id;
       navigate(`/student/assessments/${attemptId}/take`);
     } catch (err: any) {
@@ -178,6 +180,9 @@ export default function StudentAssessments() {
                       {a.lock_reason === "no_attempts_left" && (
                         <span>All allowed attempts used. Request Faculty Coordinator for an unlock override.</span>
                       )}
+                      {a.lock_reason === "levels_not_cleared" && (
+                        <span>Clear these levels first: {(a.missing_levels || []).join(", ")}.</span>
+                      )}
                       {a.lock_reason === "not_published" && (
                         <span>Assessment is scheduled or awaiting proctor authorization.</span>
                       )}
@@ -253,7 +258,7 @@ export default function StudentAssessments() {
             ) : instructions?.available && (instructions?.attempts_remaining > 0 || instructions?.is_authorized) ? (
               <button
                 className="btn-primary"
-                disabled={busy || !honorAccepted}
+                disabled={busy || !honorAccepted || (instructions?.requires_start_otp && otp.trim().length < 6)}
                 onClick={() => start(instructions.id)}
               >
                 <Play className="h-4 w-4" /> Start Proctored Assessment
@@ -306,6 +311,8 @@ export default function StudentAssessments() {
                       ? "Assessment window has closed"
                       : instructions.lock_reason === "no_attempts_left"
                       ? "All allowed attempts used"
+                      : instructions.lock_reason === "levels_not_cleared"
+                      ? "Required levels not cleared"
                       : "Assessment is locked"}
                   </p>
                   <p className="text-xs mt-1 text-amber-700">
@@ -315,9 +322,26 @@ export default function StudentAssessments() {
                       ? `The assessment ended on ${formatDateTime(instructions.scheduled_end)}. If you experienced technical issues, request an unlock override from your Faculty Coordinator.`
                       : instructions.lock_reason === "no_attempts_left"
                       ? "You have exhausted your attempts for this assessment. Contact Faculty Coordinator to authorize an additional attempt."
+                      : instructions.lock_reason === "levels_not_cleared"
+                      ? `Pass the level assessment for: ${(instructions.missing_levels || []).join(", ")}.`
                       : "This assessment requires authorization or publishing."}
                   </p>
                 </div>
+              </div>
+            )}
+
+            {instructions.requires_start_otp && !instructions.active_attempt_id && (
+              <div className="rounded-xl border border-amber-200 bg-amber-50 p-4 space-y-2">
+                <p className="text-sm font-semibold text-amber-900">Enter the start OTP</p>
+                <p className="text-xs text-amber-800">Your assessment manager shares this code from the assessment portal.</p>
+                <input
+                  className="input max-w-[12rem] tracking-[0.4em] text-center font-mono"
+                  inputMode="numeric"
+                  maxLength={6}
+                  placeholder="000000"
+                  value={otp}
+                  onChange={(e) => setOtp(e.target.value.replace(/\D/g, ""))}
+                />
               </div>
             )}
 

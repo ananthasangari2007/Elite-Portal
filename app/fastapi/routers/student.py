@@ -4,13 +4,15 @@ from __future__ import annotations
 import hashlib
 import logging
 import random
+import secrets
+import time
 from datetime import timedelta
 from typing import Any, List, Optional
 
 from fastapi import APIRouter, Depends, Query, Request
 from pydantic import BaseModel
 from sqlalchemy import or_
-from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 
 from app import db
 from app.fastapi.auth import ApiError, get_current_user, require_roles
@@ -57,6 +59,9 @@ from app.models.platform import (
     TaskEvidence,
 )
 from app.models.user import User
+from app.services.assessment_allocation import allocate_questions_for_attempt, get_allocated_questions
+from app.services.levels import level_state, missing_levels, previous_level
+from app.services.otp import code_for
 from app.services.portal import (
     active_announcements,
     apply_betting_points,
@@ -167,6 +172,45 @@ def _require_domain(user: User, domain_id: int):
         raise ApiError("You are not enrolled in this domain.", 403, "not_enrolled")
 
 
+class OtpPayload(BaseModel):
+    otp: Optional[str] = None
+
+
+FINISH_OTP_WINDOW = timedelta(minutes=10)
+
+
+_OTP_MAX_FAILS = 5
+_OTP_LOCK_SECONDS = 300
+# shortcut: per-process counters, so a multi-worker deploy gets N x the guesses; move to the DB then.
+_otp_fails: dict = {}
+
+
+def _otp_matches(seed: str, given: Optional[str], key: tuple) -> bool:
+    """Compare against the current 10-second code; 5 wrong tries lock that student+assessment+kind for 5 minutes."""
+    expected = code_for(seed, key[1], key[2])
+    count, locked_until = _otp_fails.get(key, (0, 0.0))
+    if locked_until > time.monotonic():
+        raise ApiError("Too many wrong OTPs. Ask your manager and retry later.", 429, "otp_locked")
+    ok_ = bool(given) and secrets.compare_digest(expected.encode(), str(given).strip().encode())
+    if ok_:
+        _otp_fails.pop(key, None)
+    else:
+        count += 1
+        _otp_fails[key] = (0, time.monotonic() + _OTP_LOCK_SECONDS) if count >= _OTP_MAX_FAILS else (count, 0.0)
+    return ok_
+
+
+def _require_finish_otp(attempt: AssessmentAttempt, otp: Optional[str]) -> None:
+    """Enforce manager finish OTP for early submit/exit during the last 10 minutes."""
+    finish_otp = attempt.assessment.finish_otp
+    deadline = _attempt_deadline(attempt)
+    if finish_otp and not (deadline and now_utc() > deadline):
+        if deadline and deadline - now_utc() > FINISH_OTP_WINDOW:
+            raise ApiError("Finishing opens in the last 10 minutes.", 403, "otp_not_open")
+        if not _otp_matches(finish_otp, otp, (attempt.student_id, attempt.assessment_id, "finish")):
+            raise ApiError("Enter the finish OTP from your assessment manager.", 403, "otp_invalid")
+
+
 def _attempt_deadline(attempt: AssessmentAttempt):
     candidates = []
     if attempt.assessment.time_limit_minutes:
@@ -177,7 +221,7 @@ def _attempt_deadline(attempt: AssessmentAttempt):
 
 
 def _attempt_payload(attempt: AssessmentAttempt, resumed: bool = False):
-    questions = list(attempt.assessment.questions)
+    questions = get_allocated_questions(attempt.assessment, attempt)
     if attempt.assessment.shuffle_questions:
         seed = int(hashlib.sha256(f"q{attempt.id}".encode()).hexdigest(), 16) % (2**31)
         random.Random(seed).shuffle(questions)
@@ -234,10 +278,13 @@ def _student_assessment_access(assessment: Assessment, student_id: int):
     attempts_remaining = max(total_allowed_attempts - completed_count, 0)
 
     lock_reason = None
+    # "scheduled" is a published assessment with a window; "closed" opens only on unlock/proctor reopen.
     if assessment.status == "closed" and not has_student_unlock and not has_proctor_open:
         lock_reason = "not_published"
-    elif assessment.status not in ("published", "closed") and not has_proctor_open:
+    elif assessment.status not in ("published", "scheduled", "closed") and not has_proctor_open:
         lock_reason = "not_published"
+    elif missing_levels(student_id, assessment) and not has_proctor_open:
+        lock_reason = "levels_not_cleared"
     elif assessment.scheduled_start and now < assessment.scheduled_start and not has_student_unlock and not has_proctor_open:
         lock_reason = "scheduled_countdown"
     elif assessment.scheduled_end and now > assessment.scheduled_end and not has_student_unlock and not has_proctor_open:
@@ -495,10 +542,13 @@ def learning_path(domain_id: int, user: User = Depends(require_roles("student"))
 
     result = []
     first_incomplete = None
+    prev_cleared = True  # the first level is always open
     for day in days:
         completion = completions.get(day.id)
         completed = bool(completion and completion.is_day_complete)
-        if not completed and first_incomplete is None:
+        state = level_state(user.id, day)
+        exam = state["assessment"]
+        if not state["cleared"] and first_incomplete is None:
             first_incomplete = day.id
         result.append(
             {
@@ -509,10 +559,21 @@ def learning_path(domain_id: int, user: User = Depends(require_roles("student"))
                 ),
                 "completed": completed,
                 "completed_at": iso(completion.completed_at) if completion else None,
-                "locked": day.is_locked or (day.prerequisite_day_id is not None and not completed),
+                "locked": day.is_locked or not prev_cleared,
+                "cleared": state["cleared"],
+                "needs_assessment": completed and exam is not None and not state["passed"],
+                "level_assessment": None if exam is None else {
+                    "id": exam.id,
+                    "title": exam.title,
+                    "pass_mark": exam.pass_mark,
+                    "total_marks": exam.total_marks,
+                    "best_score": state["best_score"],
+                    "passed": state["passed"],
+                },
                 "current": False,
             }
         )
+        prev_cleared = state["cleared"]
     for item in result:
         item["current"] = item["id"] == first_incomplete
 
@@ -536,9 +597,16 @@ def learning_day_detail(day_id: int, user: User = Depends(require_roles("student
         raise ApiError("This learning day is not published yet.", 403, "not_published")
 
     completion = ContentCompletion.query.filter_by(student_id=user.id, learning_day_id=day.id).first()
+    state = level_state(user.id, day)
+    exam = state["assessment"]
     return ok(
         {
             **day_public(day, include_materials=True),
+            "cleared": state["cleared"],
+            "level_assessment": None if exam is None else {
+                "id": exam.id, "title": exam.title, "pass_mark": exam.pass_mark,
+                "total_marks": exam.total_marks, "best_score": state["best_score"], "passed": state["passed"],
+            },
             "domain": domain_public(day.domain, include_counts=False),
             "completed": bool(completion and completion.is_day_complete),
             "completed_at": iso(completion.completed_at) if completion else None,
@@ -555,6 +623,9 @@ def complete_day(day_id: int, user: User = Depends(require_roles("student"))):
     _require_domain(user, day.domain_id)
     if day.status != "published" or day.is_locked:
         raise ApiError("This learning day is locked.", 403, "day_locked")
+    prev = previous_level(day)
+    if prev is not None and not level_state(user.id, prev)["cleared"]:
+        raise ApiError("Pass the previous level assessment first.", 403, "day_locked")
 
     completion = ContentCompletion.query.filter_by(student_id=user.id, learning_day_id=day.id).first()
     already = bool(completion and completion.is_day_complete)
@@ -672,6 +743,7 @@ def assessments(
                 **assessment_public(a),
                 "available": accessible,
                 "lock_reason": lock_reason,
+                "missing_levels": missing_levels(user.id, a) if lock_reason == "levels_not_cleared" else [],
                 "attempts_used": used_count,
                 "attempts_remaining": remaining,
                 "effective_max_attempts": used_count + remaining,
@@ -708,6 +780,7 @@ def assessment_instructions(assessment_id: int, user: User = Depends(require_rol
             **assessment_public(assessment),
             "available": accessible,
             "lock_reason": lock_reason,
+            "missing_levels": missing_levels(user.id, assessment) if lock_reason == "levels_not_cleared" else [],
             "attempts_used": used_count,
             "attempts_remaining": remaining,
             "effective_max_attempts": used_count + remaining,
@@ -723,7 +796,12 @@ def assessment_instructions(assessment_id: int, user: User = Depends(require_rol
 
 
 @router.post("/assessments/{assessment_id}/start")
-def start_attempt(assessment_id: int, request: Request, user: User = Depends(require_roles("student"))):
+def start_attempt(
+    assessment_id: int,
+    request: Request,
+    payload: Optional[OtpPayload] = None,
+    user: User = Depends(require_roles("student")),
+):
     assessment = db.session.get(Assessment, assessment_id)
     if assessment is None:
         raise ApiError("Assessment not found.", 404, "not_found")
@@ -735,10 +813,15 @@ def start_attempt(assessment_id: int, request: Request, user: User = Depends(req
     if existing:
         return ok(_attempt_payload(existing, resumed=True))
 
+    if assessment.start_otp and not _otp_matches(assessment.start_otp, payload.otp if payload else None, (user.id, assessment.id, "start")):
+        raise ApiError("Enter the start OTP from your assessment manager.", 403, "otp_invalid")
+
     accessible, lock_reason, remaining, used_count, auths = _student_assessment_access(assessment, user.id)
     if not accessible:
         if lock_reason == "no_attempts_left":
             raise ApiError("You have used all allowed attempts for this assessment.", 403, "no_attempts_left")
+        elif lock_reason == "levels_not_cleared":
+            raise ApiError("Clear the required levels first: " + ", ".join(missing_levels(user.id, assessment)), 403, "levels_not_cleared")
         elif lock_reason == "scheduled_countdown":
             raise ApiError("This assessment has not opened yet.", 403, "scheduled_countdown")
         elif lock_reason == "window_expired":
@@ -767,20 +850,31 @@ def start_attempt(assessment_id: int, request: Request, user: User = Depends(req
         None,
     )
 
+    assigned_ids, attempt_total_marks = allocate_questions_for_attempt(assessment)
     client_ip = request.client.host if request.client else None
     attempt = AssessmentAttempt(
         assessment_id=assessment.id,
         student_id=user.id,
         status="in_progress",
         started_at=now_utc(),
-        total_marks=assessment.total_marks,
+        total_marks=attempt_total_marks,
         attended=True,
         authorization_id=unused_unlock.id if unused_unlock else None,
+        assigned_question_ids=assigned_ids or None,
         ip_address=client_ip,
         integrity_flags=[],
     )
     db.session.add(attempt)
-    db.session.commit()
+    try:
+        db.session.commit()
+    except IntegrityError:
+        db.session.rollback()
+        existing = AssessmentAttempt.query.filter_by(
+            student_id=user.id, assessment_id=assessment.id, status="in_progress"
+        ).first()
+        if existing:
+            return ok(_attempt_payload(existing, resumed=True))
+        raise
     return ok(_attempt_payload(attempt, resumed=False), 201)
 
 
@@ -809,6 +903,8 @@ def save_answer(attempt_id: int, payload: SaveAnswerPayload, user: User = Depend
     question = db.session.get(AssessmentQuestion, payload.question_id)
     if question is None or question.assessment_id != attempt.assessment_id:
         raise ApiError("Question does not belong to this assessment.", 400, "invalid_question")
+    if attempt.assigned_question_ids and question.id not in attempt.assigned_question_ids:
+        raise ApiError("Question is not assigned to this attempt.", 403, "invalid_question")
 
     option_id = payload.selected_option_id
     if option_id is not None:
@@ -827,13 +923,30 @@ def save_answer(attempt_id: int, payload: SaveAnswerPayload, user: User = Depend
     return ok({"saved": True, "saved_at": iso(now_utc())})
 
 
+@router.post("/attempts/{attempt_id}/exit-otp")
+def verify_exit_otp(
+    attempt_id: int, payload: Optional[OtpPayload] = None, user: User = Depends(require_roles("student"))
+):
+    attempt = db.session.get(AssessmentAttempt, attempt_id)
+    if attempt is None or attempt.student_id != user.id:
+        raise ApiError("Attempt not found.", 404, "not_found")
+    if attempt.status != "in_progress":
+        return ok({"verified": True})
+    _require_finish_otp(attempt, payload.otp if payload else None)
+    return ok({"verified": True})
+
+
 @router.post("/attempts/{attempt_id}/submit")
-def submit_attempt(attempt_id: int, user: User = Depends(require_roles("student"))):
+def submit_attempt(
+    attempt_id: int, payload: Optional[OtpPayload] = None, user: User = Depends(require_roles("student"))
+):
     attempt = db.session.get(AssessmentAttempt, attempt_id)
     if attempt is None or attempt.student_id != user.id:
         raise ApiError("Attempt not found.", 404, "not_found")
     if attempt.status != "in_progress":
         return ok({"attempt": attempt_public(attempt), "already_submitted": True})
+
+    _require_finish_otp(attempt, payload.otp if payload else None)
 
     score = 0
     for answer in attempt.answers:
@@ -907,8 +1020,10 @@ def run_code_test(attempt_id: int, payload: RunCodePayload, user: User = Depends
         question = db.session.get(AssessmentQuestion, payload.question_id)
         if question is None or question.assessment_id != attempt.assessment_id:
             raise ApiError("Question not found.", 404, "not_found")
+        if attempt.assigned_question_ids and question.id not in attempt.assigned_question_ids:
+            raise ApiError("Question is not assigned to this attempt.", 403, "invalid_question")
         return ok(run_sample_cases(language, code, question, fall_back_to_fields=True))
-    result = run_code(language, code, stdin=stdin, timeout_seconds=5.0)
+    result = run_code(language, code, stdin=stdin, timeout_seconds=5.0, clip=True)
     result["mode"] = "custom"
     return ok(result)
 
@@ -924,6 +1039,8 @@ def submit_code(attempt_id: int, payload: SubmitCodePayload, user: User = Depend
     question = db.session.get(AssessmentQuestion, payload.question_id)
     if question is None or question.assessment_id != attempt.assessment_id:
         raise ApiError("Question does not belong to this assessment.", 400, "invalid_question")
+    if attempt.assigned_question_ids and question.id not in attempt.assigned_question_ids:
+        raise ApiError("Question is not assigned to this attempt.", 403, "invalid_question")
     if question.question_type != "coding":
         raise ApiError("This question does not accept code.", 400, "not_coding")
 
@@ -1029,12 +1146,14 @@ def elite_tasks(user: User = Depends(require_roles("student"))):
     b_date = business_date()
     today_evidences = {
         e.task_id: e
-        for e in TaskEvidence.query.filter_by(student_id=user.id, submission_date=b_date).all()
+        for e in TaskEvidence.query.filter_by(student_id=user.id, submission_date=b_date)
+        .order_by(TaskEvidence.submitted_at.asc(), TaskEvidence.id.asc())
+        .all()
     }
     all_evidences = {
         e.task_id: e
         for e in TaskEvidence.query.filter_by(student_id=user.id)
-        .order_by(TaskEvidence.submitted_at.desc())
+        .order_by(TaskEvidence.submitted_at.asc(), TaskEvidence.id.asc())
         .all()
     }
 
@@ -1043,9 +1162,12 @@ def elite_tasks(user: User = Depends(require_roles("student"))):
         today_ev = today_evidences.get(t.id)
         latest_ev = all_evidences.get(t.id)
         is_available = _task_available(t, domain_ids)
+        blocked_today = today_ev is not None and today_ev.status in ("pending", "approved")
 
-        if today_ev:
+        if today_ev and today_ev.status == "approved":
             state = "completed"
+        elif today_ev and today_ev.status == "pending":
+            state = "pending"
         elif is_available:
             state = "available"
         else:
@@ -1066,8 +1188,8 @@ def elite_tasks(user: User = Depends(require_roles("student"))):
                 "due_date": iso(t.due_date),
                 "publish_at": iso(t.publish_at),
                 "state": state,
-                "submitted_today": today_ev is not None,
-                "can_submit": today_ev is None and is_available,
+                "submitted_today": blocked_today,
+                "can_submit": is_available and not blocked_today,
                 "submission": evidence_public(today_ev or latest_ev) if (today_ev or latest_ev) else None,
             }
         )

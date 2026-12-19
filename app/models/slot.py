@@ -12,10 +12,14 @@ class ExamSlot(db.Model):
     id = db.Column(db.Integer, primary_key=True)
     domain_id = db.Column(db.Integer, db.ForeignKey("domain.id"), nullable=False, index=True)
     assessment_id = db.Column(db.Integer, db.ForeignKey("assessment.id"), nullable=False, index=True)
+    venue = db.Column(db.String(120), nullable=True)
     starts_at = db.Column(db.DateTime, nullable=False, index=True)
     ends_at = db.Column(db.DateTime, nullable=False)
     capacity = db.Column(db.Integer, nullable=False)
-    status = db.Column(db.String(20), default="open", nullable=False)  # open | cancelled
+    # Seats taken. Kept on the row so booking can claim a seat with one atomic UPDATE.
+    booked_count = db.Column(db.Integer, default=0, nullable=False, server_default="0")
+    # open | closed (limit reached, reopens when a seat frees up) | cancelled
+    status = db.Column(db.String(20), default="open", nullable=False)
     created_by = db.Column(db.Integer, db.ForeignKey("user.id"), nullable=False)
     created_at = db.Column(db.DateTime, default=datetime.utcnow, nullable=False)
 

@@ -348,10 +348,15 @@ export default function TakeAssessment() {
   const [submitting, setSubmitting] = useState(false);
   const [result, setResult] = useState<any>(null);
   const [remaining, setRemaining] = useState<number | null>(null);
+  const [finishOtp, setFinishOtp] = useState("");
   const [showSubmitModal, setShowSubmitModal] = useState(false);
   const [showExitModal, setShowExitModal] = useState(false);
 
   const submittedRef = useRef(false);
+  const needsFinishOtp = !!data?.assessment?.requires_finish_otp;
+  const timeUp = remaining != null && remaining <= 0;
+  const finishOtpOpen = remaining == null || remaining <= 600;
+  const [exiting, setExiting] = useState(false);
   const isPromptingProctorRef = useRef(false);
   // Armed once the gate first passes, so granting permissions during setup can never end a test.
   const armedRef = useRef(false);
@@ -362,14 +367,21 @@ export default function TakeAssessment() {
   const screenStreamRef = useRef<MediaStream | null>(null);
   const dropdownRef = useRef<HTMLDivElement | null>(null);
 
-  // Filter compilers available for this assessment (from coordinator's allowed_languages)
+  // Filter compilers available for this assessment and current question
   const availableCompilers = useMemo(() => {
-    const allowed = data?.assessment?.allowed_languages;
-    if (Array.isArray(allowed) && allowed.length > 0) {
-      return ALL_COMPILERS.filter((c) => allowed.includes(c.id));
+    const assessmentAllowed = data?.assessment?.allowed_languages;
+    const currentQ = data?.questions?.[idx];
+    const qAllowed = currentQ?.allowed_languages;
+    let pool = ALL_COMPILERS;
+    if (Array.isArray(assessmentAllowed) && assessmentAllowed.length > 0) {
+      pool = pool.filter((c) => assessmentAllowed.includes(c.id));
     }
-    return ALL_COMPILERS;
-  }, [data?.assessment?.allowed_languages]);
+    if (Array.isArray(qAllowed) && qAllowed.length > 0) {
+      const qPool = pool.filter((c) => qAllowed.includes(c.id));
+      if (qPool.length > 0) pool = qPool;
+    }
+    return pool;
+  }, [data?.assessment?.allowed_languages, data?.questions, idx]);
 
   // Close dropdown on outside click
   useEffect(() => {
@@ -754,11 +766,21 @@ export default function TakeAssessment() {
 
   async function submit() {
     if (submitting) return;
+    // Time-up auto-submit sends no OTP; the server skips it once the deadline passes.
+    const sendOtp = needsFinishOtp && !timeUp;
+    if (sendOtp && !finishOtpOpen) {
+      push("Finishing opens in the last 10 minutes.", "error");
+      return;
+    }
+    if (sendOtp && finishOtp.trim().length < 6) {
+      push("Enter the finish OTP from your assessment manager.", "error");
+      return;
+    }
     submittedRef.current = true;
     setSubmitting(true);
-    setShowSubmitModal(false);
     try {
-      const res = await api.post<any>(`/attempts/${attemptId}/submit`);
+      const res = await api.post<any>(`/attempts/${attemptId}/submit`, sendOtp ? { otp: finishOtp.trim() } : {});
+      setShowSubmitModal(false);
       push("Assessment submitted successfully.", "success");
       setResult(res.attempt);
       invalidateCache("/student");
@@ -770,6 +792,33 @@ export default function TakeAssessment() {
       }
     } finally {
       setSubmitting(false);
+    }
+  }
+
+  async function confirmExit() {
+    if (exiting) return;
+    const sendOtp = needsFinishOtp && !timeUp;
+    if (sendOtp && !finishOtpOpen) {
+      push("Exiting opens in the last 10 minutes.", "error");
+      return;
+    }
+    if (sendOtp && finishOtp.trim().length < 6) {
+      push("Enter the finish OTP from your assessment manager.", "error");
+      return;
+    }
+    setExiting(true);
+    try {
+      if (sendOtp) {
+        await api.post(`/attempts/${attemptId}/exit-otp`, { otp: finishOtp.trim() });
+      }
+      armedRef.current = false;
+      proctorMonitorRef.current?.disarm("exit_modal");
+      setShowExitModal(false);
+      navigate("/student/assessments");
+    } catch (err: any) {
+      push(err.message || "Invalid finish OTP.", "error");
+    } finally {
+      setExiting(false);
     }
   }
 
@@ -1114,6 +1163,18 @@ export default function TakeAssessment() {
                 <>
                 {/* Problem Statement Header matching Image 3 style */}
                 <div>
+                  {(current.title || current.difficulty) && (
+                    <div className="flex flex-wrap items-center gap-2 mb-2">
+                      {current.title && (
+                        <h1 className="text-lg font-bold text-white tracking-tight">{current.title}</h1>
+                      )}
+                      {current.difficulty && (
+                        <span className="rounded-full bg-slate-800 px-2.5 py-0.5 text-[11px] font-semibold capitalize text-slate-300 border border-slate-700">
+                          {current.difficulty}
+                        </span>
+                      )}
+                    </div>
+                  )}
                   <h2 className="text-base font-bold text-[#f87171] tracking-tight mb-2">
                     Problem Statement
                   </h2>
@@ -1121,6 +1182,27 @@ export default function TakeAssessment() {
                     {current.question_text}
                   </div>
                 </div>
+
+                {(current.input_format || current.output_format) && (
+                  <div className="grid gap-3 sm:grid-cols-2">
+                    {current.input_format && (
+                      <div className="rounded-xl bg-[#161a24] p-3.5 border border-slate-800">
+                        <h3 className="text-[11px] font-bold text-sky-400 uppercase tracking-wider mb-1">
+                          Input Format
+                        </h3>
+                        <p className="text-xs text-slate-300 whitespace-pre-wrap">{current.input_format}</p>
+                      </div>
+                    )}
+                    {current.output_format && (
+                      <div className="rounded-xl bg-[#161a24] p-3.5 border border-slate-800">
+                        <h3 className="text-[11px] font-bold text-emerald-400 uppercase tracking-wider mb-1">
+                          Output Format
+                        </h3>
+                        <p className="text-xs text-slate-300 whitespace-pre-wrap">{current.output_format}</p>
+                      </div>
+                    )}
+                  </div>
+                )}
 
                 {/* Constraints */}
                 {current.constraints && (
@@ -1760,8 +1842,8 @@ export default function TakeAssessment() {
               Return to Questions
             </button>
             <button
-              className="rounded-xl bg-emerald-600 px-5 py-2 text-xs font-bold text-white hover:bg-emerald-500 transition shadow"
-              disabled={submitting}
+              className="rounded-xl bg-emerald-600 px-5 py-2 text-xs font-bold text-white hover:bg-emerald-500 transition shadow disabled:opacity-50"
+              disabled={submitting || (needsFinishOtp && !timeUp && (!finishOtpOpen || finishOtp.trim().length < 6))}
               onClick={submit}
             >
               {submitting ? <Spinner className="h-4 w-4 text-white" /> : "Confirm and Submit Exam"}
@@ -1794,6 +1876,26 @@ export default function TakeAssessment() {
             </div>
           )}
 
+          {needsFinishOtp && (
+            finishOtpOpen ? (
+              <div className="space-y-2">
+                <p className="text-xs font-semibold text-slate-700">Finish OTP (from your assessment manager)</p>
+                <input
+                  className="input max-w-[12rem] tracking-[0.4em] text-center font-mono"
+                  inputMode="numeric"
+                  maxLength={6}
+                  placeholder="000000"
+                  value={finishOtp}
+                  onChange={(e) => setFinishOtp(e.target.value.replace(/\D/g, ""))}
+                />
+              </div>
+            ) : (
+              <p className="rounded-xl bg-slate-100 p-3 text-xs text-slate-600">
+                Finishing needs an OTP, which opens in the last 10 minutes of the assessment.
+              </p>
+            )
+          )}
+
           <p className="text-xs text-slate-500">
             Once submitted, your responses will be evaluated and your score will be settled.
           </p>
@@ -1815,22 +1917,38 @@ export default function TakeAssessment() {
               Stay in Exam
             </button>
             <button
-              className="rounded-xl bg-red-600 px-4 py-2 text-xs font-bold text-white hover:bg-red-500 transition"
-              onClick={() => {
-                armedRef.current = false;
-                proctorMonitorRef.current?.disarm("exit_modal");
-                navigate("/student/assessments");
-              }}
+              className="rounded-xl bg-red-600 px-4 py-2 text-xs font-bold text-white hover:bg-red-500 transition disabled:opacity-50"
+              disabled={exiting || (needsFinishOtp && !timeUp && (!finishOtpOpen || finishOtp.trim().length < 6))}
+              onClick={confirmExit}
             >
-              Exit to Dashboard
+              {exiting ? <Spinner className="h-4 w-4 text-white" /> : "Exit to Dashboard"}
             </button>
           </>
         }
       >
-        <div className="text-sm text-slate-600 space-y-2">
+        <div className="text-sm text-slate-600 space-y-3">
           <p>
             Are you sure you want to exit the examination window? If your scheduled assessment window closes while you are away, your attempt will expire.
           </p>
+          {needsFinishOtp && !timeUp && (
+            finishOtpOpen ? (
+              <div className="space-y-2">
+                <p className="text-xs font-semibold text-slate-700">Finish / Exit OTP (from your assessment manager)</p>
+                <input
+                  className="input max-w-[12rem] tracking-[0.4em] text-center font-mono"
+                  inputMode="numeric"
+                  maxLength={6}
+                  placeholder="000000"
+                  value={finishOtp}
+                  onChange={(e) => setFinishOtp(e.target.value.replace(/\D/g, ""))}
+                />
+              </div>
+            ) : (
+              <p className="rounded-xl bg-slate-100 p-3 text-xs text-slate-600">
+                Exiting needs the finish OTP, which opens in the last 10 minutes of the assessment.
+              </p>
+            )
+          )}
         </div>
       </Modal>
     </div>

@@ -75,13 +75,17 @@ def test_daily_task_limit_and_unique_constraint():
     db.session.commit()
     task = EliteTask(title="Task", description="Do it", potential_points=50, status="active",
                      created_by=admin.id, due_date=datetime.utcnow() + timedelta(days=1))
-    db.session.add(task)
+    task2 = EliteTask(title="Task 2", description="Do it too", potential_points=75, status="active",
+                      created_by=admin.id, due_date=datetime.utcnow() + timedelta(days=1))
+    db.session.add_all([task, task2])
     db.session.commit()
 
     submit_daily_task(task=task, student_id=student.id, evidence={"evidence_type": "link", "link_url": "https://x.com"})
     db.session.commit()
-    allowed, message = can_submit_daily_task(student.id)
-    assert allowed is False and "already submitted" in message.lower()
+    allowed, message = can_submit_daily_task(student.id, task_id=task.id)
+    assert allowed is False and "pending submission already exists" in message.lower()
+    allowed_other, msg_other = can_submit_daily_task(student.id, task_id=task2.id)
+    assert allowed_other is True and msg_other is None
     with pytest.raises(ValueError):
         submit_daily_task(task=task, student_id=student.id, evidence={"evidence_type": "link", "link_url": "https://y.com"})
 

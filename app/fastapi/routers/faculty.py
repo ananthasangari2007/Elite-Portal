@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import logging
 from datetime import timedelta
-from typing import Optional
+from typing import List, Optional
 
 from fastapi import APIRouter, Depends, Query, Request
 from pydantic import BaseModel
@@ -49,6 +49,14 @@ router = APIRouter(prefix="/api/v1/faculty", tags=["faculty"])
 class ReviewEvidencePayload(BaseModel):
     decision: str
     points: Optional[int] = None
+    feedback: Optional[str] = None
+
+
+class BulkReviewEvidencePayload(BaseModel):
+    evidence_ids: List[int]
+    decision: str
+    points: Optional[int] = None
+    per_evidence_points: Optional[dict] = None
     feedback: Optional[str] = None
 
 
@@ -184,29 +192,32 @@ def task_evidence(
     return ok([evidence_public(e) for e in paged["items"]], meta=paged["meta"])
 
 
-@router.post("/task-evidence/{evidence_id}/review")
-def review_evidence(
-    evidence_id: int,
-    payload: ReviewEvidencePayload,
-    user: User = Depends(require_roles("faculty", "coordinator", "admin")),
-):
-    evidence = db.session.get(TaskEvidence, evidence_id)
-    if evidence is None:
-        raise ApiError("Evidence not found.", 404, "not_found")
-    _assert_in_scope(user, evidence.student_id)
+def _apply_evidence_review(
+    evidence: TaskEvidence,
+    decision: str,
+    points_value: Optional[int],
+    feedback: str,
+    user: User,
+) -> None:
     if evidence.status != "pending":
-        raise ApiError("This evidence has already been reviewed.", 409, "already_reviewed")
+        raise ApiError(f"This evidence has already been {evidence.status}.", 409, "already_reviewed")
 
-    decision = (payload.decision or "").strip().lower()
-    if decision not in {"approved", "rejected"}:
-        raise ApiError("Decision must be approved or rejected.", 400, "invalid_decision")
-    feedback = (payload.feedback or "").strip()
+    # Atomically claim the pending row so concurrent review requests cannot both process it.
+    target_status = "approved" if decision == "approved" else "rejected"
+    claimed = (
+        db.session.query(TaskEvidence)
+        .filter(TaskEvidence.id == evidence.id, TaskEvidence.status == "pending")
+        .update({"status": target_status}, synchronize_session=False)
+    )
+    if claimed == 0:
+        raise ApiError("This evidence has already been reviewed.", 409, "already_reviewed")
+    db.session.refresh(evidence)
 
     if decision == "approved":
-        max_points = evidence.task.potential_points or 0
-        points = payload.points if payload.points is not None else max_points
-        if points > max_points:
-            raise ApiError("Awarded points cannot exceed the task points.", 400, "invalid_points")
+        if evidence.point_ledger_id is not None:
+            raise ApiError("Points have already been awarded for this submission.", 409, "duplicate_points")
+        # Always award the task's fixed configured Elite points to every approved student.
+        points = max(int(evidence.task.potential_points or 0), 0)
         evidence.status = "approved"
         evidence.points_awarded = points
         evidence.reviewed_by = user.id
@@ -226,7 +237,7 @@ def review_evidence(
         notify(
             evidence.student_id,
             "Elite Task approved",
-            f"“{evidence.task.title}” was approved. +{points} points.",
+            f"“{evidence.task.title}” was approved. +{points} Elite points.",
             "success",
             link_url="/student/tasks",
         )
@@ -247,11 +258,103 @@ def review_evidence(
         action = "task.reject"
 
     db.session.add(
-        GradingHistory(evidence_id=evidence.id, graded_by=user.id, action=action, score=evidence.points_awarded, feedback=feedback)
+        GradingHistory(
+            evidence_id=evidence.id,
+            graded_by=user.id,
+            action=action,
+            score=evidence.points_awarded,
+            feedback=feedback,
+        )
     )
     audit(user.id, action, target_type="TaskEvidence", target_id=evidence.id)
+
+
+@router.post("/task-evidence/{evidence_id}/review")
+def review_evidence(
+    evidence_id: int,
+    payload: ReviewEvidencePayload,
+    user: User = Depends(require_roles("faculty", "coordinator", "admin")),
+):
+    evidence = db.session.get(TaskEvidence, evidence_id)
+    if evidence is None:
+        raise ApiError("Evidence not found.", 404, "not_found")
+    _assert_in_scope(user, evidence.student_id)
+
+    decision = (payload.decision or "").strip().lower()
+    if decision not in {"approved", "rejected"}:
+        raise ApiError("Decision must be approved or rejected.", 400, "invalid_decision")
+    feedback = (payload.feedback or "").strip()
+
+    _apply_evidence_review(evidence, decision, payload.points, feedback, user)
     db.session.commit()
     return ok(evidence_public(evidence))
+
+
+@router.post("/task-evidence/bulk-review")
+def bulk_review_evidence(
+    payload: BulkReviewEvidencePayload,
+    user: User = Depends(require_roles("faculty", "coordinator", "admin")),
+):
+    decision = (payload.decision or "").strip().lower()
+    if decision not in {"approved", "rejected"}:
+        raise ApiError("Decision must be approved or rejected.", 400, "invalid_decision")
+
+    unique_ids = list(dict.fromkeys(payload.evidence_ids or []))
+    if not unique_ids:
+        raise ApiError("Select at least one evidence submission.", 400, "empty_selection")
+    if len(unique_ids) > 100:
+        raise ApiError("You can bulk-review at most 100 submissions at once.", 400, "too_many_selected")
+
+    feedback = (payload.feedback or "").strip()
+    per_map = payload.per_evidence_points or {}
+    scoped = _scope_ids(user)
+
+    results = []
+    succeeded = 0
+    failed = 0
+
+    for eid in unique_ids:
+        evidence = db.session.get(TaskEvidence, eid)
+        if evidence is None:
+            results.append({"id": eid, "status": "failed", "message": "Evidence not found."})
+            failed += 1
+            continue
+        if scoped is not None and evidence.student_id not in scoped:
+            results.append({"id": eid, "status": "failed", "message": "You do not have permission to review this submission."})
+            failed += 1
+            continue
+
+        pts = per_map.get(str(eid), payload.points)
+        try:
+            with db.session.begin_nested():
+                _apply_evidence_review(evidence, decision, pts, feedback, user)
+            results.append(
+                {
+                    "id": eid,
+                    "status": "succeeded",
+                    "points_awarded": evidence.points_awarded,
+                    "message": "Approved." if decision == "approved" else "Rejected.",
+                }
+            )
+            succeeded += 1
+        except ApiError as exc:
+            results.append({"id": eid, "status": "failed", "message": exc.message})
+            failed += 1
+
+    if succeeded > 0:
+        db.session.commit()
+    else:
+        db.session.rollback()
+
+    return ok(
+        {
+            "decision": decision,
+            "requested": len(unique_ids),
+            "succeeded_count": succeeded,
+            "failed_count": failed,
+            "results": results,
+        }
+    )
 
 
 @router.get("/appeals")

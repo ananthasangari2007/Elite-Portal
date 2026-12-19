@@ -4,11 +4,12 @@ from __future__ import annotations
 import csv
 import io
 import logging
+import secrets
 from datetime import datetime, timedelta
 from typing import Any, List, Optional
 from urllib.parse import parse_qs, urlparse
 
-from fastapi import APIRouter, Depends, Query, Request, Response
+from fastapi import APIRouter, Depends, File, Form, Query, Request, Response, UploadFile
 from fastapi.responses import PlainTextResponse
 from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import func
@@ -48,6 +49,7 @@ from app.models.domain import (
 )
 from app.models.practice import PracticeQuestion
 from app.models.user import User
+from app.services.otp import STEP_SECONDS, code_for, seconds_left
 from app.services.portal import (
     apply_betting_points,
     audit,
@@ -65,6 +67,13 @@ from app.services.portal import (
     reverse_points,
     scope_domain_ids,
     student_ids_in_domains,
+)
+from app.services.assessment_excel import (
+    MAX_EXCEL_BYTES,
+    build_coding_template_bytes,
+    build_mcq_template_bytes,
+    parse_coding_excel,
+    parse_mcq_excel,
 )
 from app.services.practice import (
     create_practice_question,
@@ -273,6 +282,11 @@ class CreateAssessmentPayload(BaseModel):
     scheduled_start: Optional[str] = None
     scheduled_end: Optional[str] = None
     instructions: Optional[str] = None
+    require_otp: Optional[bool] = True
+    pass_mark: Optional[int] = None
+    required_level_ids: Optional[List[int]] = []
+    is_dynamic: Optional[bool] = False
+    dynamic_config: Optional[dict] = None
     questions: Optional[List[dict]] = []
 
 
@@ -317,9 +331,46 @@ def _assessment_or_404(user: User, assessment_id: int) -> Assessment:
     return assessment
 
 
+def _otp_payload(a: Assessment) -> dict:
+    # Columns hold seeds; managers see the current rotating code instead.
+    return {
+        "start_otp": code_for(a.start_otp, a.id, "start") if a.start_otp else None,
+        "finish_otp": code_for(a.finish_otp, a.id, "finish") if a.finish_otp else None,
+        "expires_in": seconds_left(),
+        "step_seconds": STEP_SECONDS,
+    }
+
+
+def _issue_otps(a: Assessment, which: str = "both") -> None:
+    if which in ("both", "start"):
+        a.start_otp = f"{secrets.randbelow(10**6):06d}"
+    if which in ("both", "finish"):
+        a.finish_otp = f"{secrets.randbelow(10**6):06d}"
+
+
+@router.get("/assessments/{assessment_id}/otp")
+def get_assessment_otp(assessment_id: int, user: User = Depends(require_roles("coordinator", "faculty", "admin"))):
+    return ok(_otp_payload(_assessment_or_404(user, assessment_id)))
+
+
+@router.post("/assessments/{assessment_id}/otp")
+def generate_assessment_otp(
+    assessment_id: int,
+    which: str = Query("both", pattern="^(both|start|finish)$"),
+    user: User = Depends(require_roles("coordinator", "faculty", "admin")),
+):
+    """Turn the OTP gate on (or reseed it). Codes then rotate every 10 seconds."""
+    a = _assessment_or_404(user, assessment_id)
+    _issue_otps(a, which)
+    db.session.commit()
+    return ok(_otp_payload(a))
+
+
 def _apply_questions(assessment: Assessment, questions_payload: list):
     for q_index, q in enumerate(questions_payload, start=1):
-        qtype = (q.get("question_type") or "mcq").strip().lower()
+        # The builder nests constraints, samples and test cases under `coding`.
+        q = {**q, **(q.get("coding") or {})}
+        qtype =(q.get("question_type") or "mcq").strip().lower()
         if qtype not in {"mcq", "coding"}:
             raise ApiError("Question type must be mcq or coding.", 400, "invalid_question")
         text = (q.get("question_text") or "").strip()
@@ -328,12 +379,17 @@ def _apply_questions(assessment: Assessment, questions_payload: list):
         question = AssessmentQuestion(
             assessment_id=assessment.id,
             question_type=qtype,
+            title=(q.get("title") or "").strip() or None,
             question_text=text,
             marks=get_int(q.get("marks"), 1, 1, name="marks"),
             display_order=get_int(q.get("display_order"), q_index, name="display_order"),
+            difficulty=(q.get("difficulty") or "").strip().lower() or None,
+            input_format=q.get("input_format"),
+            output_format=q.get("output_format"),
             constraints=q.get("constraints"),
             sample_input=q.get("sample_input"),
             sample_output=q.get("sample_output"),
+            allowed_languages=q.get("allowed_languages") or None,
             explanation=q.get("explanation"),
         )
         db.session.add(question)
@@ -645,11 +701,187 @@ def delete_material(material_id: int, user: User = Depends(require_roles("coordi
     return ok({"message": "Material removed."})
 
 
+@router.get("/assessments/templates/coding")
+def download_coding_template(user: User = Depends(require_roles("coordinator", "admin"))):
+    content = build_coding_template_bytes()
+    return Response(
+        content=content,
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": 'attachment; filename="coding_questions_template.xlsx"'},
+    )
+
+
+@router.get("/assessments/templates/mcq")
+def download_mcq_template(user: User = Depends(require_roles("coordinator", "admin"))):
+    content = build_mcq_template_bytes()
+    return Response(
+        content=content,
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": 'attachment; filename="mcq_questions_template.xlsx"'},
+    )
+
+
+ALLOWED_EXCEL_MIMES = {
+    "",
+    "application/octet-stream",
+    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    "application/vnd.ms-excel.sheet.macroenabled.12",
+    "application/vnd.ms-excel",
+}
+
+
+async def _handle_excel_upload(
+    file: UploadFile,
+    parser_fn,
+    assessment_id: Optional[int],
+    user: User,
+) -> dict:
+    filename = (file.filename or "").lower()
+    if not filename.endswith((".xlsx", ".xlsm")):
+        raise ApiError("Please upload an Excel workbook (.xlsx or .xlsm).", 400, "invalid_file_type")
+    content_type = (file.content_type or "").split(";")[0].strip().lower()
+    if content_type not in ALLOWED_EXCEL_MIMES:
+        raise ApiError(f"Unsupported file MIME type '{content_type}'. Please upload an Excel .xlsx file.", 400, "invalid_mime_type")
+
+    raw = await file.read()
+    if not raw:
+        raise ApiError("Uploaded file is empty.", 400, "empty_file")
+    if len(raw) > MAX_EXCEL_BYTES:
+        raise ApiError("Excel file exceeds the 10 MB limit.", 400, "file_too_large")
+    if raw[:4] != b"PK\x03\x04":
+        raise ApiError("Invalid Excel file structure. Please upload a valid .xlsx workbook.", 400, "invalid_file_structure")
+
+    try:
+        result = parser_fn(raw)
+    except ValueError as exc:
+        raise ApiError(str(exc), 400, "invalid_excel") from exc
+
+    if assessment_id is not None:
+        assessment = _assessment_or_404(user, assessment_id)
+        if assessment.status != "draft" or assessment.attempts.count() > 0:
+            raise ApiError(
+                "Cannot import questions after an assessment has been published or attempted.",
+                409,
+                "assessment_locked",
+            )
+        if result["invalid_count"] > 0 or result["valid_count"] == 0:
+            raise ApiError(
+                "Import aborted: fix all row validation errors before saving to the assessment.",
+                400,
+                "import_validation_failed",
+                details=result,
+            )
+        try:
+            _apply_questions(assessment, result["questions"])
+            assessment.total_marks = sum(q.marks for q in assessment.questions)
+            audit(
+                user.id,
+                "assessment.excel_import",
+                target_type="Assessment",
+                target_id=assessment.id,
+                description=f"Imported {result['valid_count']} questions from Excel",
+            )
+            db.session.commit()
+        except Exception:
+            db.session.rollback()
+            raise
+        result["persisted"] = True
+        result["assessment_id"] = assessment.id
+    else:
+        result["persisted"] = False
+
+    return result
+
+
+@router.post("/assessments/upload-coding")
+async def upload_coding_excel(
+    file: UploadFile = File(...),
+    assessment_id: Optional[int] = Form(None),
+    user: User = Depends(require_roles("coordinator", "admin")),
+):
+    return ok(await _handle_excel_upload(file, parse_coding_excel, assessment_id, user))
+
+
+@router.post("/assessments/upload-mcq")
+async def upload_mcq_excel(
+    file: UploadFile = File(...),
+    assessment_id: Optional[int] = Form(None),
+    user: User = Depends(require_roles("coordinator", "admin")),
+):
+    return ok(await _handle_excel_upload(file, parse_mcq_excel, assessment_id, user))
+
+
 @router.get("/domains/{domain_id}/assessments")
 def list_assessments(domain_id: int, user: User = Depends(require_roles("coordinator", "admin"))):
     domain = _domain_or_404(user, domain_id)
     rows = Assessment.query.filter_by(domain_id=domain.id).order_by(Assessment.created_at.desc()).all()
     return ok({"domain": domain_public(domain), "assessments": [assessment_public(a) for a in rows]})
+
+
+def _validate_gating(domain_id: int, learning_day_id, pass_mark, required_ids, total_marks):
+    """Level gating inputs must stay inside the assessment's own domain and marks."""
+    if learning_day_id is not None:
+        day = db.session.get(LearningDay, learning_day_id)
+        if not day or day.domain_id != domain_id:
+            raise ApiError("Level does not belong to this domain.", 400, "invalid_level")
+    if pass_mark is not None and not 0 <= pass_mark <= (total_marks or 0):
+        raise ApiError("Pass mark must be between 0 and the total marks.", 400, "invalid_pass_mark")
+    required_ids = list(dict.fromkeys(required_ids or []))
+    if required_ids:
+        if learning_day_id is not None:
+            raise ApiError("Only main assessments can require levels.", 400, "invalid_required_levels")
+        found = db.session.query(LearningDay.id).filter(
+            LearningDay.id.in_(required_ids), LearningDay.domain_id == domain_id).count()
+        if found != len(required_ids):
+            raise ApiError("Required levels must belong to this domain.", 400, "invalid_required_levels")
+    return required_ids
+
+
+def _normalize_dynamic_config(is_dynamic: bool, raw_config: Optional[dict], questions_list: list) -> dict:
+    if not is_dynamic:
+        return {}
+    cfg = raw_config if isinstance(raw_config, dict) else {}
+    coding_pool = sum(
+        1 for q in questions_list
+        if ((q.get("question_type") if isinstance(q, dict) else getattr(q, "question_type", "")) or "").lower() == "coding"
+    )
+    mcq_pool = sum(
+        1 for q in questions_list
+        if ((q.get("question_type") if isinstance(q, dict) else getattr(q, "question_type", "")) or "").lower() == "mcq"
+    )
+
+    def _opt_count(key: str, pool_size: int, label: str) -> Optional[int]:
+        val = cfg.get(key)
+        if val is None or val == "":
+            return None
+        if isinstance(val, bool):
+            raise ApiError(f"{label} per student must be a positive integer.", 400, "invalid_dynamic_config")
+        try:
+            count = int(val)
+            if isinstance(val, float) and val != count:
+                raise ValueError
+            if isinstance(val, str) and str(count) != val.strip():
+                raise ValueError
+        except (TypeError, ValueError):
+            raise ApiError(f"{label} per student must be a positive integer.", 400, "invalid_dynamic_config")
+        if count <= 0:
+            raise ApiError(f"{label} per student must be a positive integer (>= 1).", 400, "invalid_dynamic_config")
+        if count > pool_size:
+            raise ApiError(
+                f"{label} per student ({count}) cannot exceed available {label} ({pool_size}).",
+                400,
+                "invalid_dynamic_config",
+            )
+        return count
+
+    coding_per = _opt_count("coding_per_student", coding_pool, "Coding questions")
+    mcq_per = _opt_count("mcq_per_student", mcq_pool, "MCQs")
+    if (coding_per or 0) + (mcq_per or 0) <= 0 and questions_list:
+        raise ApiError("Specify at least 1 coding question or MCQ per student for dynamic mode.", 400, "invalid_dynamic_config")
+    return {
+        "coding_per_student": coding_per,
+        "mcq_per_student": mcq_per,
+    }
 
 
 @router.post("/assessments")
@@ -659,20 +891,28 @@ def create_assessment(payload: CreateAssessmentPayload, user: User = Depends(req
     if len(title) < 3:
         raise ApiError("Please provide an assessment title.", 400, "invalid_title")
     assessment_type = (payload.assessment_type or "mcq").strip().lower()
-    if assessment_type not in {"mcq", "coding", "betting"}:
-        raise ApiError("Assessment type must be mcq, coding or betting.", 400, "invalid_type")
+    if assessment_type not in {"mcq", "coding", "mixed", "betting"}:
+        raise ApiError("Assessment type must be mcq, coding, mixed or betting.", 400, "invalid_type")
 
     questions = payload.questions or []
+    is_dynamic = bool(payload.is_dynamic)
+    dynamic_config = _normalize_dynamic_config(is_dynamic, payload.dynamic_config, questions)
     computed_marks = sum(get_int(q.get("marks"), 1, 1, name="marks") for q in questions) if questions else 0
     total_marks = payload.total_marks or computed_marks
+
+    required_ids = _validate_gating(domain.id, payload.learning_day_id, payload.pass_mark, payload.required_level_ids, total_marks)
 
     assessment = Assessment(
         domain_id=domain.id,
         learning_day_id=payload.learning_day_id,
+        pass_mark=payload.pass_mark,
+        required_level_ids=required_ids,
         title=title,
         description=payload.description,
         assessment_type=assessment_type,
         grading_mode=(payload.grading_mode or "automatic").strip().lower(),
+        is_dynamic=is_dynamic,
+        dynamic_config=dynamic_config,
         attendance_points=payload.attendance_points or 5,
         allowed_languages=payload.allowed_languages or [],
         total_marks=total_marks,
@@ -690,6 +930,8 @@ def create_assessment(payload: CreateAssessmentPayload, user: User = Depends(req
     )
     if assessment.status == "published":
         assessment.published_at = now_utc()
+    if payload.require_otp is not False:
+        _issue_otps(assessment)
     db.session.add(assessment)
     db.session.flush()
     if questions:
@@ -739,7 +981,23 @@ def update_assessment(assessment_id: int, data: dict = Depends(json_body), user:
         assessment.status = data["status"]
         if data["status"] == "published" and not assessment.published_at:
             assessment.published_at = now_utc()
+    if "pass_mark" in data or "required_level_ids" in data:
+        pm = get_int(data["pass_mark"], None, 0, name="pass_mark") if data.get("pass_mark") is not None else None
+        if "pass_mark" not in data:
+            pm = assessment.pass_mark
+        ids = data["required_level_ids"] if "required_level_ids" in data else assessment.required_level_ids
+        assessment.required_level_ids = _validate_gating(
+            assessment.domain_id, assessment.learning_day_id, pm, ids, assessment.total_marks)
+        assessment.pass_mark = pm
     assessment.updated_at = now_utc()
+
+    is_locked = assessment.status != "draft" or assessment.attempts.count() > 0
+    if is_locked and ("questions" in data or "is_dynamic" in data or "dynamic_config" in data):
+        raise ApiError(
+            "Cannot modify questions or dynamic allocation rules after an assessment has been published or attempted.",
+            409,
+            "assessment_locked",
+        )
 
     if "questions" in data and isinstance(data["questions"], list):
         for question in list(assessment.questions):
@@ -748,6 +1006,12 @@ def update_assessment(assessment_id: int, data: dict = Depends(json_body), user:
         _apply_questions(assessment, data["questions"])
         if not assessment.total_marks:
             assessment.total_marks = sum(q.marks for q in assessment.questions)
+
+    if "is_dynamic" in data or "dynamic_config" in data or ("questions" in data and assessment.is_dynamic):
+        next_dynamic = bool(data["is_dynamic"]) if "is_dynamic" in data else bool(assessment.is_dynamic)
+        next_cfg = data.get("dynamic_config") if "dynamic_config" in data else assessment.dynamic_config
+        assessment.is_dynamic = next_dynamic
+        assessment.dynamic_config = _normalize_dynamic_config(next_dynamic, next_cfg, assessment.questions)
 
     if not assessment.title or len(assessment.title.strip()) < 3:
         raise ApiError("Please provide an assessment title.", 400, "invalid_title")
@@ -762,6 +1026,8 @@ def publish_assessment(assessment_id: int, user: User = Depends(require_roles("c
         raise ApiError("Add at least one question before publishing.", 400, "empty_assessment")
     if assessment.total_marks <= 0:
         raise ApiError("Total marks must be greater than zero.", 400, "invalid_marks")
+    if getattr(assessment, "is_dynamic", False):
+        _normalize_dynamic_config(True, assessment.dynamic_config, assessment.questions)
     assessment.status = "published"
     assessment.published_at = now_utc()
     audit(user.id, "assessment.publish", target_type="Assessment", target_id=assessment.id)

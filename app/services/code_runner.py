@@ -3,12 +3,20 @@ Supports Python 3, C (GCC), C++ (G++), and Java (JDK 17).
 """
 import glob
 import os
+import re
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
 import time
+from html.parser import HTMLParser
 from pathlib import Path
+
+try:
+    import resource
+except ImportError:
+    resource = None
 
 
 def _find_binary(name: str, fallback_patterns: list[str] = None) -> str:
@@ -128,7 +136,213 @@ def normalize_language(lang: str) -> str:
     return l
 
 
-def run_code(language: str, code: str, stdin: str = "", timeout_seconds: float = 5.0, compile_timeout: float = 12.0) -> dict:
+_VOID_TAGS = frozenset({
+    "area", "base", "br", "col", "embed", "hr", "img", "input",
+    "link", "meta", "param", "source", "track", "wbr",
+})
+
+
+class _Page(HTMLParser):
+    """Collects every element (tag, attrs, own+nested text) so checks can query the page."""
+
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.els, self._stack, self._visible_parts = [], [], []
+
+    def handle_starttag(self, tag, attrs):
+        tag = tag.lower()
+        el = {"tag": tag, "attrs": {k: (v or "") for k, v in attrs}, "_parts": [], "text": ""}
+        self.els.append(el)
+        if tag not in _VOID_TAGS:
+            self._stack.append(el)
+
+    def handle_endtag(self, tag):
+        tag = tag.lower()
+        for i in range(len(self._stack) - 1, -1, -1):
+            if self._stack[i]["tag"] == tag:
+                del self._stack[i:]
+                break
+
+    def handle_data(self, data):
+        # script/style bodies are code, not visible text
+        if any(el["tag"] in ("script", "style") for el in self._stack):
+            return
+        if not any(el["tag"] in ("head", "title") for el in self._stack):
+            self._visible_parts.append(data)
+        for el in self._stack:
+            el["_parts"].append(data)
+
+    def finalize(self):
+        # Join chunks once at the end so large pages stay O(N) instead of O(N^2).
+        for el in self.els:
+            el["text"] = "".join(el.pop("_parts"))
+
+
+_SEL = re.compile(r"^([a-zA-Z][\w-]*)?(#[\w-]+)?((?:\.[\w-]+)*)((?:\[[\w-]+(?:=[^\]]+)?\])*)$")
+
+
+def _select(els, selector):
+    m = _SEL.match(selector.strip())
+    if not m:
+        raise ValueError(f"Bad selector '{selector}'")
+    tag, ident, classes, attrs = m.group(1), m.group(2), m.group(3), m.group(4)
+    out = []
+    for el in els:
+        a = el["attrs"]
+        if tag and el["tag"] != tag.lower():
+            continue
+        if ident and a.get("id") != ident[1:]:
+            continue
+        if any(c not in a.get("class", "").split() for c in classes.split(".")[1:]):
+            continue
+        ok = True
+        for name, _, val in re.findall(r"\[([\w-]+)(=([^\]]+))?\]", attrs):
+            if name not in a or (val and a[name] != val.strip("\"'")):
+                ok = False
+        if ok:
+            out.append(el)
+    return out
+
+
+def _norm(t):
+    return " ".join(t.split()).lower()
+
+
+def check_web_page(html: str, checks: str) -> dict:
+    """Judge an HTML page against line-based checks (see AssessmentBuilder help text).
+
+    shortcut: static HTML only, <script> output is not executed, upgrade to a headless browser if needed.
+    """
+    page = _Page()
+    try:
+        page.feed(html or "")
+        page.close()
+        page.finalize()
+    except Exception as e:  # malformed markup should fail the check, not crash grading
+        return {"status": "runtime_error", "stdout": "", "stderr": f"Could not parse HTML: {e}", "execution_time_ms": 0, "exit_code": 1}
+    body_els = [e for e in page.els if e["tag"] == "body"]
+    body_text = _norm(" ".join(e["text"] for e in body_els) if body_els else "".join(page._visible_parts))
+    failures = []
+    for line in (checks or "").splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        cmd, _, rest = line.partition(" ")
+        rest = rest.strip()
+        try:
+            if cmd == "exists":
+                if not _select(page.els, rest):
+                    failures.append(f"Missing element: {rest}")
+            elif cmd == "count":
+                sel, _, n = rest.rpartition(" ")
+                if len(_select(page.els, sel)) < int(n):
+                    failures.append(f"Expected at least {n} of {sel}, found {len(_select(page.els, sel))}")
+            elif cmd == "text":
+                sel, _, want = rest.partition(" ")
+                if not any(_norm(want) in _norm(e["text"]) for e in _select(page.els, sel)):
+                    failures.append(f"No {sel} contains text '{want}'")
+            elif cmd == "label":
+                if not any(_norm(rest) == _norm(e["text"]).rstrip(":") for e in page.els if e["tag"] == "label"):
+                    failures.append(f"Missing label '{rest}'")
+            elif cmd == "source":
+                # raw markup incl. <style>/<script>, for CSS, JS and React checks
+                if _norm(rest) not in _norm(html or ""):
+                    failures.append(f"Source does not contain '{rest}'")
+            elif cmd == "contains":
+                if _norm(rest) not in body_text:
+                    failures.append(f"Page does not contain '{rest}'")
+            else:
+                failures.append(f"Unknown check '{cmd}'")
+        except ValueError as e:
+            failures.append(str(e))
+    if failures:
+        return {"status": "wrong_answer", "stdout": "", "stderr": "; ".join(failures), "execution_time_ms": 1, "exit_code": 1}
+    return {"status": "success", "stdout": "All checks passed", "stderr": "", "execution_time_ms": 1, "exit_code": 0}
+
+
+def _limit_memory(limit_mb: int):
+    if resource is None or os.name != "posix":
+        return None
+    limit_bytes = limit_mb * 1024 * 1024
+
+    def _apply():
+        # Guard against memory-hog submissions on shared hosts.
+        resource.setrlimit(resource.RLIMIT_AS, (limit_bytes, limit_bytes))
+
+    return _apply
+
+
+def _exec_process(
+    cmd: list[str],
+    *,
+    stdin: str = "",
+    timeout_seconds: float = 5.0,
+    cwd: str = ".",
+    memory_limit_mb: int | None = None,
+) -> dict:
+    start_t = time.perf_counter()
+    popen_kwargs: dict = {
+        "stdin": subprocess.PIPE,
+        "stdout": subprocess.PIPE,
+        "stderr": subprocess.PIPE,
+        "text": True,
+        "cwd": cwd,
+    }
+    if os.name == "posix":
+        popen_kwargs["start_new_session"] = True
+        if memory_limit_mb:
+            popen_kwargs["preexec_fn"] = _limit_memory(memory_limit_mb)
+    try:
+        proc = subprocess.Popen(cmd, **popen_kwargs)
+    except Exception as e:
+        return {"status": "runtime_error", "stdout": "", "stderr": str(e), "execution_time_ms": 0, "exit_code": -1}
+
+    try:
+        stdout, stderr = proc.communicate(input=stdin, timeout=timeout_seconds)
+        dur_ms = int((time.perf_counter() - start_t) * 1000)
+        return {
+            "status": "success" if proc.returncode == 0 else "runtime_error",
+            "stdout": stdout or "",
+            "stderr": stderr or "",
+            "execution_time_ms": dur_ms,
+            "exit_code": proc.returncode,
+        }
+    except subprocess.TimeoutExpired:
+        if os.name == "posix":
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+        else:
+            proc.kill()
+        proc.communicate()
+        return {
+            "status": "time_limit_exceeded",
+            "stdout": "",
+            "stderr": f"Execution timed out after {timeout_seconds} seconds.",
+            "execution_time_ms": int(timeout_seconds * 1000),
+            "exit_code": -1,
+        }
+    except Exception as e:
+        try:
+            proc.kill()
+            proc.communicate()
+        except Exception:
+            pass
+        return {"status": "runtime_error", "stdout": "", "stderr": str(e), "execution_time_ms": 0, "exit_code": -1}
+
+
+def _compile_source(cmd: list[str], *, compile_timeout: float, cwd: str) -> dict | None:
+    try:
+        comp = subprocess.run(cmd, capture_output=True, text=True, timeout=compile_timeout, cwd=cwd)
+    except subprocess.TimeoutExpired:
+        return {"status": "compile_error", "stdout": "", "stderr": "Compilation timed out.", "execution_time_ms": 0, "exit_code": -1}
+    if comp.returncode != 0:
+        return {"status": "compile_error", "stdout": "", "stderr": comp.stderr, "execution_time_ms": 0, "exit_code": comp.returncode}
+    return None
+
+
+def _run_unclipped(language: str, code: str, stdin: str, timeout_seconds: float, compile_timeout: float) -> dict:
     lang = normalize_language(language)
     tools = get_compiler_paths()
 
@@ -138,180 +352,30 @@ def run_code(language: str, code: str, stdin: str = "", timeout_seconds: float =
         if lang == "python":
             script_path = tmp_dir / "solution.py"
             script_path.write_text(code, encoding="utf-8")
-            cmd = [tools["python"], str(script_path)]
-
-            start_t = time.perf_counter()
-            try:
-                proc = subprocess.run(
-                    cmd,
-                    input=stdin,
-                    capture_output=True,
-                    text=True,
-                    timeout=timeout_seconds,
-                    cwd=str(tmp_dir),
-                )
-                dur_ms = int((time.perf_counter() - start_t) * 1000)
-                status = "success" if proc.returncode == 0 else "runtime_error"
-                return {
-                    "status": status,
-                    "stdout": proc.stdout,
-                    "stderr": proc.stderr,
-                    "execution_time_ms": dur_ms,
-                    "exit_code": proc.returncode,
-                }
-            except subprocess.TimeoutExpired:
-                return {
-                    "status": "time_limit_exceeded",
-                    "stdout": "",
-                    "stderr": f"Execution timed out after {timeout_seconds} seconds.",
-                    "execution_time_ms": int(timeout_seconds * 1000),
-                    "exit_code": -1,
-                }
-            except Exception as e:
-                return {
-                    "status": "runtime_error",
-                    "stdout": "",
-                    "stderr": str(e),
-                    "execution_time_ms": 0,
-                    "exit_code": -1,
-                }
+            return _exec_process(
+                [tools["python"], str(script_path)],
+                stdin=stdin, timeout_seconds=timeout_seconds, cwd=str(tmp_dir), memory_limit_mb=512,
+            )
 
         elif lang == "c":
             src_path = tmp_dir / "solution.c"
             src_path.write_text(code, encoding="utf-8")
             exe_path = tmp_dir / "solution.exe"
-
-            try:
-                comp = subprocess.run(
-                    [tools["gcc"], "-O2", *STATIC_FLAGS, str(src_path), "-o", str(exe_path)],
-                    capture_output=True,
-                    text=True,
-                    timeout=compile_timeout,
-                    cwd=str(tmp_dir),
-                )
-            except subprocess.TimeoutExpired:
-                return {
-                    "status": "compile_error",
-                    "stdout": "",
-                    "stderr": "Compilation timed out.",
-                    "execution_time_ms": 0,
-                    "exit_code": -1,
-                }
-            if comp.returncode != 0:
-                return {
-                    "status": "compile_error",
-                    "stdout": "",
-                    "stderr": comp.stderr,
-                    "execution_time_ms": 0,
-                    "exit_code": comp.returncode,
-                }
-
-            # Execute
-            start_t = time.perf_counter()
-            try:
-                proc = subprocess.run(
-                    [str(exe_path)],
-                    input=stdin,
-                    capture_output=True,
-                    text=True,
-                    timeout=timeout_seconds,
-                    cwd=str(tmp_dir),
-                )
-                dur_ms = int((time.perf_counter() - start_t) * 1000)
-                status = "success" if proc.returncode == 0 else "runtime_error"
-                return {
-                    "status": status,
-                    "stdout": proc.stdout,
-                    "stderr": proc.stderr,
-                    "execution_time_ms": dur_ms,
-                    "exit_code": proc.returncode,
-                }
-            except subprocess.TimeoutExpired:
-                return {
-                    "status": "time_limit_exceeded",
-                    "stdout": "",
-                    "stderr": f"Execution timed out after {timeout_seconds} seconds.",
-                    "execution_time_ms": int(timeout_seconds * 1000),
-                    "exit_code": -1,
-                }
-            except Exception as e:
-                return {
-                    "status": "runtime_error",
-                    "stdout": "",
-                    "stderr": str(e),
-                    "execution_time_ms": 0,
-                    "exit_code": -1,
-                }
+            err = _compile_source([tools["gcc"], "-O2", *STATIC_FLAGS, str(src_path), "-o", str(exe_path)], compile_timeout=compile_timeout, cwd=str(tmp_dir))
+            if err:
+                return err
+            return _exec_process([str(exe_path)], stdin=stdin, timeout_seconds=timeout_seconds, cwd=str(tmp_dir), memory_limit_mb=512)
 
         elif lang == "cpp":
             src_path = tmp_dir / "solution.cpp"
             src_path.write_text(code, encoding="utf-8")
             exe_path = tmp_dir / "solution.exe"
-
-            try:
-                comp = subprocess.run(
-                    [tools["g++"], "-O2", *STATIC_FLAGS, "-std=c++17", str(src_path), "-o", str(exe_path)],
-                    capture_output=True,
-                    text=True,
-                    timeout=compile_timeout,
-                    cwd=str(tmp_dir),
-                )
-            except subprocess.TimeoutExpired:
-                return {
-                    "status": "compile_error",
-                    "stdout": "",
-                    "stderr": "Compilation timed out.",
-                    "execution_time_ms": 0,
-                    "exit_code": -1,
-                }
-            if comp.returncode != 0:
-                return {
-                    "status": "compile_error",
-                    "stdout": "",
-                    "stderr": comp.stderr,
-                    "execution_time_ms": 0,
-                    "exit_code": comp.returncode,
-                }
-
-            # Execute
-            start_t = time.perf_counter()
-            try:
-                proc = subprocess.run(
-                    [str(exe_path)],
-                    input=stdin,
-                    capture_output=True,
-                    text=True,
-                    timeout=timeout_seconds,
-                    cwd=str(tmp_dir),
-                )
-                dur_ms = int((time.perf_counter() - start_t) * 1000)
-                status = "success" if proc.returncode == 0 else "runtime_error"
-                return {
-                    "status": status,
-                    "stdout": proc.stdout,
-                    "stderr": proc.stderr,
-                    "execution_time_ms": dur_ms,
-                    "exit_code": proc.returncode,
-                }
-            except subprocess.TimeoutExpired:
-                return {
-                    "status": "time_limit_exceeded",
-                    "stdout": "",
-                    "stderr": f"Execution timed out after {timeout_seconds} seconds.",
-                    "execution_time_ms": int(timeout_seconds * 1000),
-                    "exit_code": -1,
-                }
-            except Exception as e:
-                return {
-                    "status": "runtime_error",
-                    "stdout": "",
-                    "stderr": str(e),
-                    "execution_time_ms": 0,
-                    "exit_code": -1,
-                }
+            err = _compile_source([tools["g++"], "-O2", *STATIC_FLAGS, "-std=c++17", str(src_path), "-o", str(exe_path)], compile_timeout=compile_timeout, cwd=str(tmp_dir))
+            if err:
+                return err
+            return _exec_process([str(exe_path)], stdin=stdin, timeout_seconds=timeout_seconds, cwd=str(tmp_dir), memory_limit_mb=512)
 
         elif lang == "java":
-            # Extract or default class name
             class_name = "Solution"
             for line in code.splitlines():
                 if "public class" in line:
@@ -319,154 +383,28 @@ def run_code(language: str, code: str, stdin: str = "", timeout_seconds: float =
                     if parts:
                         class_name = parts[0]
                         break
-
             src_path = tmp_dir / f"{class_name}.java"
             src_path.write_text(code, encoding="utf-8")
-
-            # Compile
-            try:
-                comp = subprocess.run(
-                    [tools["javac"], str(src_path)],
-                    capture_output=True,
-                    text=True,
-                    timeout=compile_timeout,
-                    cwd=str(tmp_dir),
-                )
-            except subprocess.TimeoutExpired:
-                return {
-                    "status": "compile_error",
-                    "stdout": "",
-                    "stderr": "Compilation timed out.",
-                    "execution_time_ms": 0,
-                    "exit_code": -1,
-                }
-            if comp.returncode != 0:
-                return {
-                    "status": "compile_error",
-                    "stdout": "",
-                    "stderr": comp.stderr,
-                    "execution_time_ms": 0,
-                    "exit_code": comp.returncode,
-                }
-
-            # Execute
-            start_t = time.perf_counter()
-            try:
-                proc = subprocess.run(
-                    [tools["java"], "-cp", str(tmp_dir), class_name],
-                    input=stdin,
-                    capture_output=True,
-                    text=True,
-                    timeout=timeout_seconds,
-                    cwd=str(tmp_dir),
-                )
-                dur_ms = int((time.perf_counter() - start_t) * 1000)
-                status = "success" if proc.returncode == 0 else "runtime_error"
-                return {
-                    "status": status,
-                    "stdout": proc.stdout,
-                    "stderr": proc.stderr,
-                    "execution_time_ms": dur_ms,
-                    "exit_code": proc.returncode,
-                }
-            except subprocess.TimeoutExpired:
-                return {
-                    "status": "time_limit_exceeded",
-                    "stdout": "",
-                    "stderr": f"Execution timed out after {timeout_seconds} seconds.",
-                    "execution_time_ms": int(timeout_seconds * 1000),
-                    "exit_code": -1,
-                }
-            except Exception as e:
-                return {
-                    "status": "runtime_error",
-                    "stdout": "",
-                    "stderr": str(e),
-                    "execution_time_ms": 0,
-                    "exit_code": -1,
-                }
+            err = _compile_source([tools["javac"], str(src_path)], compile_timeout=compile_timeout, cwd=str(tmp_dir))
+            if err:
+                return err
+            return _exec_process([tools["java"], "-Xmx256m", "-cp", str(tmp_dir), class_name], stdin=stdin, timeout_seconds=timeout_seconds, cwd=str(tmp_dir))
 
         elif lang == "javascript":
             script_path = tmp_dir / "solution.js"
             script_path.write_text(code, encoding="utf-8")
-            cmd = [tools["node"], str(script_path)]
-
-            start_t = time.perf_counter()
-            try:
-                proc = subprocess.run(
-                    cmd,
-                    input=stdin,
-                    capture_output=True,
-                    text=True,
-                    timeout=timeout_seconds,
-                    cwd=str(tmp_dir),
-                )
-                dur_ms = int((time.perf_counter() - start_t) * 1000)
-                status = "success" if proc.returncode == 0 else "runtime_error"
-                return {
-                    "status": status,
-                    "stdout": proc.stdout,
-                    "stderr": proc.stderr,
-                    "execution_time_ms": dur_ms,
-                    "exit_code": proc.returncode,
-                }
-            except subprocess.TimeoutExpired:
-                return {
-                    "status": "time_limit_exceeded",
-                    "stdout": "",
-                    "stderr": f"Execution timed out after {timeout_seconds} seconds.",
-                    "execution_time_ms": int(timeout_seconds * 1000),
-                    "exit_code": -1,
-                }
-            except Exception as e:
-                return {
-                    "status": "runtime_error",
-                    "stdout": "",
-                    "stderr": str(e),
-                    "execution_time_ms": 0,
-                    "exit_code": -1,
-                }
+            return _exec_process(
+                [tools["node"], "--max-old-space-size=256", str(script_path)],
+                stdin=stdin, timeout_seconds=timeout_seconds, cwd=str(tmp_dir),
+            )
 
         elif lang == "typescript":
             script_path = tmp_dir / "solution.ts"
             script_path.write_text(code, encoding="utf-8")
-            cmd = [tools["node"], "--experimental-strip-types", str(script_path)]
-
-            start_t = time.perf_counter()
-            try:
-                proc = subprocess.run(
-                    cmd,
-                    input=stdin,
-                    capture_output=True,
-                    text=True,
-                    timeout=timeout_seconds,
-                    cwd=str(tmp_dir),
-                )
-                dur_ms = int((time.perf_counter() - start_t) * 1000)
-                status = "success" if proc.returncode == 0 else "runtime_error"
-                return {
-                    "status": status,
-                    "stdout": proc.stdout,
-                    "stderr": proc.stderr,
-                    "execution_time_ms": dur_ms,
-                    "exit_code": proc.returncode,
-                }
-            except subprocess.TimeoutExpired:
-                return {
-                    "status": "time_limit_exceeded",
-                    "stdout": "",
-                    "stderr": f"Execution timed out after {timeout_seconds} seconds.",
-                    "execution_time_ms": int(timeout_seconds * 1000),
-                    "exit_code": -1,
-                }
-            except Exception as e:
-                return {
-                    "status": "runtime_error",
-                    "stdout": "",
-                    "stderr": str(e),
-                    "execution_time_ms": 0,
-                    "exit_code": -1,
-                }
+            return _exec_process(
+                [tools["node"], "--max-old-space-size=256", "--disable-warning=ExperimentalWarning", "--experimental-transform-types", str(script_path)],
+                stdin=stdin, timeout_seconds=timeout_seconds, cwd=str(tmp_dir),
+            )
 
         elif lang == "web":
             # HTML/CSS/JavaScript client bundle
@@ -486,6 +424,31 @@ def run_code(language: str, code: str, stdin: str = "", timeout_seconds: float =
                 "execution_time_ms": 0,
                 "exit_code": -1,
             }
+
+
+def run_code(
+    language: str,
+    code: str,
+    stdin: str = "",
+    timeout_seconds: float = 5.0,
+    compile_timeout: float = 12.0,
+    clip: bool = False,
+) -> dict:
+    res = _run_unclipped(language, code, stdin, timeout_seconds, compile_timeout)
+    if clip:
+        res["stdout"] = _clip(res.get("stdout") or "")
+        res["stderr"] = _clip(res.get("stderr") or "")
+    return res
+
+
+def _norm_output(text) -> str:
+    """Compare outputs ignoring CRLF and trailing whitespace on each line."""
+    return "\n".join(l.rstrip() for l in (text or "").replace("\r\n", "\n").replace("\r", "\n").strip().splitlines())
+
+
+def _clip(text, limit=10_000):
+    # judged on the full output; only the copy sent to the browser is clipped
+    return text if len(text) <= limit else text[:limit] + "\n...[output truncated]"
 
 
 def evaluate_test_cases(
@@ -522,16 +485,22 @@ def evaluate_test_cases(
             )
             continue
 
-        run_res = run_code(language, code, stdin=input_data, timeout_seconds=5.0)
-        actual = (run_res.get("stdout") or "").strip()
-        expected = expected_output.strip()
+        is_web = normalize_language(language) == "web"
+        # Web cases hold checks in input_data; the page is judged, not executed.
+        run_res = (
+            check_web_page(code, input_data) if is_web
+            else run_code(language, code, stdin=input_data, timeout_seconds=5.0)
+        )
+        actual = _norm_output(run_res.get("stdout"))
+        expected = _norm_output(expected_output)
 
-        is_passed = run_res.get("status") == "success" and actual == expected
+        is_passed = run_res.get("status") == "success" and (is_web or actual == expected)
         if stop_on_compile_error and run_res.get("status") == "compile_error":
             compile_failed = True
         if is_passed:
             passed += 1
 
+        err = run_res.get("stderr")
         results.append(
             {
                 "case_number": i,
@@ -539,8 +508,8 @@ def evaluate_test_cases(
                 "status": run_res.get("status"),
                 "input": "<Hidden>" if is_hidden else input_data,
                 "expected": "<Hidden>" if is_hidden else expected,
-                "actual": "<Hidden>" if is_hidden else actual,
-                "error": run_res.get("stderr") if not is_passed else None,
+                "actual": "<Hidden>" if is_hidden else _clip(actual),
+                "error": _clip(err) if (not is_passed and err is not None) else None,
                 "execution_time_ms": run_res.get("execution_time_ms", 0),
             }
         )
@@ -548,8 +517,9 @@ def evaluate_test_cases(
     return {
         "passed": passed,
         "total": total,
-        "all_passed": (passed == total) if total > 0 else True,
-        "score_percent": int((passed / total) * 100) if total > 0 else 100,
+        # Nothing was verified, so nothing passes.
+        "all_passed": total > 0 and passed == total,
+        "score_percent": int((passed / total) * 100) if total > 0 else 0,
         "results": results,
     }
 

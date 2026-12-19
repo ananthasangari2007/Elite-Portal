@@ -6,7 +6,9 @@ import secrets
 import string
 from typing import Optional
 
+from pydantic import BaseModel
 from fastapi import APIRouter, Depends, Query, Request
+from sqlalchemy import or_
 
 from app.fastapi.auth import require_roles
 from app.fastapi.database import db
@@ -473,6 +475,43 @@ def auto_release_assessment(
     return ok({"message": "Assessment auto-released.", "assessment": assessment_public(assessment)})
 
 
+class ReopenStudentPayload(BaseModel):
+    student_id: int
+    extra_attempts: int = 1
+
+
+@router.post("/admin/assessments/{assessment_id}/reopen-student")
+def reopen_assessment_for_student(
+    assessment_id: int,
+    payload: ReopenStudentPayload,
+    current_user: User = Depends(require_roles("admin")),
+):
+    assessment = db.session.get(Assessment, assessment_id)
+    student = db.session.get(User, payload.student_id)
+    if assessment is None or student is None or student.role != "student":
+        raise ApiError("Assessment or student not found.", 404, "not_found")
+    db.session.add(
+        AssessmentAuthorization(
+            assessment_id=assessment.id,
+            student_id=student.id,
+            authorized_by=current_user.id,
+            authorization_type="student_unlock",
+            extra_attempts=max(1, min(payload.extra_attempts, 5)),
+            reason="Admin reopened assessment for student",
+            is_active=True,
+        )
+    )
+    audit(
+        current_user.id,
+        "assessment.reopen_student",
+        target_type="Assessment",
+        target_id=assessment.id,
+        description=f"Assessment '{assessment.title}' reopened for {student.email}",
+    )
+    db.session.commit()
+    return ok({"message": "Assessment reopened for student."})
+
+
 # ── Elite Tasks ───────────────────────────────────────────────────────────
 def _task_payload(task):
     return {
@@ -484,10 +523,12 @@ def _task_payload(task):
         "domain": task.domain.name if task.domain else None,
         "category": task.category,
         "potential_points": task.potential_points,
+        "reward_points": task.potential_points,
         "allowed_evidence_formats": task.allowed_evidence_formats or [],
         "status": task.status,
         "due_date": iso(task.due_date),
         "publish_at": iso(task.publish_at),
+        "created_at": iso(task.created_at),
         "submission_count": task.evidences.count(),
         "approved_count": task.evidences.filter_by(status="approved").count(),
         "pending_count": task.evidences.filter_by(status="pending").count(),
@@ -499,9 +540,19 @@ def tasks(
     status: Optional[str] = Query(None),
     page: int = Query(1),
     per_page: int = Query(20),
-    current_user: User = Depends(require_roles("admin")),
+    current_user: User = Depends(require_roles("coordinator", "admin")),
 ):
     query = EliteTask.query.order_by(EliteTask.created_at.desc())
+    if current_user.role == "coordinator":
+        from app.services.portal import domain_ids_for
+        coord_ids = domain_ids_for(current_user, "coordinator")
+        query = query.filter(
+            or_(
+                EliteTask.domain_id.in_(coord_ids or [-1]),
+                EliteTask.domain_id.is_(None),
+                EliteTask.created_by == current_user.id,
+            )
+        )
     if status:
         query = query.filter(EliteTask.status == status)
     paged = paginate(query, page=page, per_page=per_page)
@@ -511,7 +562,7 @@ def tasks(
 @router.post("/admin/tasks")
 async def create_task(
     request: Request,
-    current_user: User = Depends(require_roles("admin")),
+    current_user: User = Depends(require_roles("coordinator", "admin")),
 ):
     data = await request.json() if (await request.body()) else {}
     title = (data.get("title") or "").strip()
@@ -521,13 +572,25 @@ async def create_task(
     if len(description) < 5:
         raise ApiError("Please describe the task.", 400, "invalid_description")
 
+    domain_id = get_int(data.get("domain_id"), None, name="domain_id")
+    if current_user.role == "coordinator":
+        from app.services.portal import domain_ids_for
+        coord_ids = domain_ids_for(current_user, "coordinator")
+        if domain_id is None:
+            if len(coord_ids) == 1:
+                domain_id = coord_ids[0]
+            else:
+                raise ApiError("Select a domain you coordinate for this task.", 403, "forbidden")
+        elif domain_id not in coord_ids:
+            raise ApiError("You can only create tasks for domains you coordinate.", 403, "forbidden")
+
     task = EliteTask(
         title=title,
         description=description,
         instructions=data.get("instructions"),
-        domain_id=get_int(data.get("domain_id"), None, name="domain_id"),
+        domain_id=domain_id,
         category=(data.get("category") or "general"),
-        potential_points=get_int(data.get("potential_points"), 100, 1, name="potential_points"),
+        potential_points=get_int(data.get("potential_points"), 100, 0, name="potential_points"),
         allowed_evidence_formats=data.get("allowed_evidence_formats") or ["pdf", "image", "zip", "link"],
         status=data.get("status") if data.get("status") in {"draft", "active", "upcoming", "completed"} else "draft",
         due_date=parse_dt(data.get("due_date"), "due_date"),
@@ -535,7 +598,7 @@ async def create_task(
         created_by=current_user.id,
     )
     db.session.add(task)
-    audit(current_user.id, "task.create", target_type="EliteTask", new_value={"title": title})
+    audit(current_user.id, "task.create", target_type="EliteTask", new_value={"title": title, "elite_points": task.potential_points})
     db.session.commit()
     return ok(_task_payload(task), 201)
 
@@ -544,19 +607,30 @@ async def create_task(
 async def update_task(
     task_id: int,
     request: Request,
-    current_user: User = Depends(require_roles("admin")),
+    current_user: User = Depends(require_roles("coordinator", "admin")),
 ):
     task = db.session.get(EliteTask, task_id)
     if task is None:
         raise ApiError("Task not found.", 404, "not_found")
+    if current_user.role == "coordinator":
+        from app.services.portal import domain_ids_for
+        coord_ids = domain_ids_for(current_user, "coordinator")
+        if task.domain_id is None or task.domain_id not in coord_ids:
+            raise ApiError("You can only edit tasks in domains you coordinate.", 403, "forbidden")
     data = await request.json() if (await request.body()) else {}
     for field in ("title", "description", "instructions", "category", "allowed_evidence_formats"):
         if field in data:
             setattr(task, field, data[field])
     if "domain_id" in data:
-        task.domain_id = get_int(data.get("domain_id"), None, name="domain_id")
+        new_domain_id = get_int(data.get("domain_id"), None, name="domain_id")
+        if current_user.role == "coordinator":
+            from app.services.portal import domain_ids_for
+            coord_ids = domain_ids_for(current_user, "coordinator")
+            if new_domain_id is None or new_domain_id not in coord_ids:
+                raise ApiError("You cannot reassign this task outside your coordinated domains.", 403, "forbidden")
+        task.domain_id = new_domain_id
     if "potential_points" in data:
-        task.potential_points = get_int(data.get("potential_points"), task.potential_points, 1, name="potential_points")
+        task.potential_points = get_int(data.get("potential_points"), task.potential_points, 0, name="potential_points")
     if "status" in data and data["status"] in {"draft", "active", "upcoming", "completed"}:
         task.status = data["status"]
     if "due_date" in data:

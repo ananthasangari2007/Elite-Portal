@@ -136,6 +136,47 @@ type StudentDetailPayload = {
   };
 };
 
+function DomainEditor({ studentId, enrolledIds, onSaved }: { studentId: number; enrolledIds: number[]; onSaved: () => void }) {
+  const { data: all } = useApi<{ id: number; name: string; is_compulsory: boolean }[]>("/domains");
+  const [picked, setPicked] = useState<number[]>(enrolledIds);
+  const [busy, setBusy] = useState(false);
+  const { push } = useToast();
+  const optional = (all || []).filter((d) => !d.is_compulsory);
+  const chosen = picked.filter((id) => optional.some((d) => d.id === id));
+
+  async function save() {
+    setBusy(true);
+    try {
+      await api.put(`/admin/students/${studentId}/domains`, { domain_ids: chosen });
+      push("Domains updated.", "success");
+      onSaved();
+    } catch (err: any) {
+      push(err.message, "error");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <Card title="Edit Domains" subtitle="DSA is compulsory. Pick up to 2 optional domains. Admin edits bypass the student lock.">
+      <div className="flex flex-wrap gap-3">
+        {optional.map((d) => (
+          <label key={d.id} className="flex items-center gap-2 text-sm text-slate-700">
+            <input
+              type="checkbox"
+              checked={picked.includes(d.id)}
+              disabled={!picked.includes(d.id) && chosen.length >= 2}
+              onChange={(e) => setPicked((p) => (e.target.checked ? [...p, d.id] : p.filter((x) => x !== d.id)))}
+            />
+            {d.name}
+          </label>
+        ))}
+      </div>
+      <button className="btn-primary mt-4" onClick={save} disabled={busy}>Save domains</button>
+    </Card>
+  );
+}
+
 export default function AdminStudentDetail() {
   const { studentId } = useParams();
   const { push } = useToast();
@@ -381,6 +422,8 @@ export default function AdminStudentDetail() {
           </Card>
         )}
       </div>
+
+      <DomainEditor key={domains.map((d) => d.id).join(",")} studentId={student.id} enrolledIds={domains.map((d) => d.id)} onSaved={reload} />
 
       {/* Assessment Information */}
       <Card
