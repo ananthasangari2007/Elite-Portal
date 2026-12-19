@@ -44,16 +44,22 @@ def _claim_seat(slot_id: int) -> bool:
 
 
 def _free_seat(slot_id: int) -> None:
-    db.session.execute(
+    updated = db.session.execute(
         update(ExamSlot)
         .where(ExamSlot.id == slot_id, ExamSlot.booked_count > 0)
         .values(booked_count=ExamSlot.booked_count - 1)
-    )
-    db.session.execute(
-        update(ExamSlot)
-        .where(ExamSlot.id == slot_id, ExamSlot.status == "closed", ExamSlot.booked_count < ExamSlot.capacity)
-        .values(status="open")
-    )
+    ).rowcount
+    if updated:
+        # Only reopen automatically if cancelling freed a seat from a full slot.
+        db.session.execute(
+            update(ExamSlot)
+            .where(
+                ExamSlot.id == slot_id,
+                ExamSlot.status == "closed",
+                ExamSlot.booked_count == ExamSlot.capacity - 1,
+            )
+            .values(status="open")
+        )
 
 
 def can_manage_slots(user, domain_id: int) -> bool:
@@ -89,6 +95,7 @@ def slot_public(slot: ExamSlot, booked: int | None = None) -> dict:
         "domain": slot.domain.name if slot.domain else None,
         "assessment_id": slot.assessment_id,
         "assessment_title": slot.assessment.title if slot.assessment else None,
+        "venue": slot.venue,
         "starts_at": iso(slot.starts_at),
         "ends_at": iso(slot.ends_at),
         "capacity": slot.capacity,
@@ -104,7 +111,7 @@ def _student_bookings(student_id: int) -> list[SlotBooking]:
         .filter(
             SlotBooking.student_id == student_id,
             SlotBooking.status == "booked",
-            ExamSlot.status == "open",
+            ExamSlot.status.in_(("open", "closed")),
         )
         .order_by(ExamSlot.starts_at.asc())
         .all()
@@ -188,6 +195,18 @@ def book_slot(student_id: int, slot_id: int) -> SlotBooking:
     booking = SlotBooking.query.filter_by(slot_id=slot_id, student_id=student_id).first()
     if booking and booking.status == "booked":
         raise ApiError("You already booked this slot.", 409, "already_booked")
+
+    now = now_utc()
+    active_bookings = [b for b in _student_bookings(student_id) if b.slot.ends_at > now]
+    if active_bookings:
+        attempted = _attempted_assessment_ids(student_id, [b.slot.assessment_id for b in active_bookings])
+        if any(b.slot.assessment_id not in attempted for b in active_bookings):
+            raise ApiError(
+                "You can only have one active slot booking at a time. Cancel your current booking to switch.",
+                409,
+                "already_has_booking",
+            )
+
     if slot.status == "closed" or slot.booked_count >= slot.capacity or not _claim_seat(slot_id):
         db.session.rollback()
         raise ApiError("This slot is full.", 409, "slot_full")
@@ -215,34 +234,53 @@ def cancel_booking(student_id: int, booking_id: int) -> None:
 
 
 # ── Staff ─────────────────────────────────────────────────────────────────
-def create_slot(user, payload: dict) -> ExamSlot:
-    assessment = db.session.get(Assessment, payload["assessment_id"])
+def _validate_slot_assessment(user, assessment_id: int) -> Assessment:
+    assessment = db.session.get(Assessment, assessment_id)
     if assessment is None:
         raise ApiError("Assessment not found.", 404, "not_found")
     if not can_manage_slots(user, assessment.domain_id):
         raise ApiError("You do not manage this domain.", 403, "forbidden")
     if assessment.status not in ("published", "scheduled"):
         raise ApiError("Publish the assessment before opening slots for it.", 400, "assessment_not_published")
+    return assessment
 
-    starts_at, ends_at, capacity = payload["starts_at"], payload["ends_at"], payload["capacity"]
+
+def _build_slot(user, assessment: Assessment, venue: str | None, item: dict) -> ExamSlot:
+    starts_at, ends_at, capacity = item["starts_at"], item["ends_at"], item["capacity"]
     if ends_at <= starts_at:
         raise ApiError("The slot must end after it starts.", 400, "invalid_window")
     if ends_at <= now_utc():
         raise ApiError("The slot must end in the future.", 400, "invalid_window")
     if not 1 <= capacity <= MAX_CAPACITY:
         raise ApiError(f"Capacity must be between 1 and {MAX_CAPACITY}.", 400, "invalid_capacity")
-
-    slot = ExamSlot(
+    clean_venue = (venue or "").strip()[:120] or None
+    return ExamSlot(
         domain_id=assessment.domain_id,
         assessment_id=assessment.id,
+        venue=clean_venue,
         starts_at=starts_at,
         ends_at=ends_at,
         capacity=capacity,
         created_by=user.id,
     )
+
+
+def create_slot(user, payload: dict) -> ExamSlot:
+    assessment = _validate_slot_assessment(user, payload["assessment_id"])
+    slot = _build_slot(user, assessment, payload.get("venue"), payload)
     db.session.add(slot)
     db.session.commit()
     return slot
+
+
+def create_slots_batch(user, assessment_id: int, venue: str | None, time_slots: list[dict]) -> list[ExamSlot]:
+    if not time_slots:
+        raise ApiError("Add at least one time slot.", 400, "invalid_window")
+    assessment = _validate_slot_assessment(user, assessment_id)
+    created = [_build_slot(user, assessment, venue, item) for item in time_slots]
+    db.session.add_all(created)
+    db.session.commit()
+    return created
 
 
 def _managed_slot(user, slot_id: int) -> ExamSlot:
@@ -265,6 +303,33 @@ def staff_slots(user, domain_ids: list[int] | None) -> list[dict]:
 def cancel_slot(user, slot_id: int) -> None:
     slot = _managed_slot(user, slot_id)
     slot.status = "cancelled"
+    db.session.commit()
+
+
+def close_slot(user, slot_id: int) -> ExamSlot:
+    slot = _managed_slot(user, slot_id)
+    if slot.status == "cancelled":
+        raise ApiError("Cancelled slots cannot be closed.", 409, "slot_cancelled")
+    slot.status = "closed"
+    db.session.commit()
+    return slot
+
+
+def reopen_slot(user, slot_id: int) -> ExamSlot:
+    slot = _managed_slot(user, slot_id)
+    if slot.status == "cancelled":
+        raise ApiError("Cancelled slots cannot be reopened.", 409, "slot_cancelled")
+    if slot.booked_count >= slot.capacity:
+        raise ApiError("Slot is already at full capacity.", 409, "slot_full")
+    slot.status = "open"
+    db.session.commit()
+    return slot
+
+
+def delete_slot(user, slot_id: int) -> None:
+    slot = _managed_slot(user, slot_id)
+    SlotBooking.query.filter_by(slot_id=slot.id).delete(synchronize_session=False)
+    db.session.delete(slot)
     db.session.commit()
 
 

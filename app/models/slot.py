@@ -12,6 +12,7 @@ class ExamSlot(db.Model):
     id = db.Column(db.Integer, primary_key=True)
     domain_id = db.Column(db.Integer, db.ForeignKey("domain.id"), nullable=False, index=True)
     assessment_id = db.Column(db.Integer, db.ForeignKey("assessment.id"), nullable=False, index=True)
+    venue = db.Column(db.String(120), nullable=True)
     starts_at = db.Column(db.DateTime, nullable=False, index=True)
     ends_at = db.Column(db.DateTime, nullable=False)
     capacity = db.Column(db.Integer, nullable=False)

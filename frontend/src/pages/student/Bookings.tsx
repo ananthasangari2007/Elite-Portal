@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { Link } from "react-router-dom";
-import { CalendarClock, CalendarPlus, Play, Users } from "lucide-react";
+import { CalendarClock, CalendarPlus, MapPin, Play, Users } from "lucide-react";
 import { useApi } from "../../lib/hooks";
 import { api } from "../../lib/api";
 import { formatDateTime } from "../../lib/format";
@@ -13,6 +13,7 @@ interface SlotInfo {
   domain: string | null;
   assessment_id: number;
   assessment_title: string | null;
+  venue: string | null;
   starts_at: string;
   ends_at: string;
   capacity: number;
@@ -74,6 +75,7 @@ export default function Bookings() {
   if (bookings.loading || !bookings.data) return <PageLoader />;
   const data = bookings.data;
   const list = data[tab];
+  const hasUpcoming = data.upcoming.length > 0;
   const enrolled = domains.data?.enrolled || [];
 
   return (
@@ -89,7 +91,7 @@ export default function Bookings() {
         {confirmed && (
           <div className="space-y-1 text-sm text-slate-700">
             <p className="font-medium">{confirmed.assessment_title}</p>
-            <p>{confirmed.domain}</p>
+            <p>{confirmed.domain}{confirmed.venue ? ` · ${confirmed.venue}` : ""}</p>
             <p>{formatDateTime(confirmed.starts_at)} to {formatDateTime(confirmed.ends_at)}</p>
           </div>
         )}
@@ -127,6 +129,11 @@ export default function Bookings() {
                   <p className="font-semibold text-slate-900">{b.slot.assessment_title}</p>
                   <p className="text-sm text-slate-500">
                     {b.slot.domain} · {formatDateTime(b.slot.starts_at)} to {formatDateTime(b.slot.ends_at)}
+                    {b.slot.venue && (
+                      <span className="ml-2 inline-flex items-center gap-1 text-slate-600">
+                        <MapPin className="h-3.5 w-3.5" /> {b.slot.venue}
+                      </span>
+                    )}
                   </p>
                   {b.state === "missed" && (
                     <Badge tone={b.released ? "green" : "amber"} className="mt-2">
@@ -159,6 +166,11 @@ export default function Bookings() {
       <h2 className="mb-3 mt-10 flex items-center gap-2 text-lg font-semibold text-slate-900">
         <CalendarPlus className="h-5 w-5 text-brand-600" /> Book a slot
       </h2>
+      {hasUpcoming && (
+        <div className="mb-4 rounded-2xl border border-brand-200 bg-brand-50 p-3.5 text-sm text-brand-900">
+          You can book only one slot at a time. Cancel your upcoming booking if you want to choose a different slot.
+        </div>
+      )}
       <div className="mb-4 grid gap-3 sm:grid-cols-2">
         <Field label="Domain">
           <select className="input" value={domainId} onChange={(e) => setDomainId(e.target.value)}>
@@ -184,7 +196,14 @@ export default function Bookings() {
           {(slots.data || []).map((s) => (
             <Card key={s.id}>
               <p className="font-semibold text-slate-900">{s.assessment_title}</p>
-              <p className="text-sm text-slate-500">{s.domain}</p>
+              <p className="text-sm text-slate-500">
+                {s.domain}
+                {s.venue && (
+                  <span className="ml-2 inline-flex items-center gap-1 text-slate-600">
+                    <MapPin className="h-3.5 w-3.5" /> {s.venue}
+                  </span>
+                )}
+              </p>
               <p className="mt-1 text-sm text-slate-600">
                 {formatDateTime(s.starts_at)} to {formatDateTime(s.ends_at)}
               </p>
@@ -197,10 +216,10 @@ export default function Bookings() {
                 ) : (
                   <button
                     className="btn-primary"
-                    disabled={busy === s.id || s.seats_left === 0 || data.blocked}
+                    disabled={busy === s.id || s.seats_left === 0 || data.blocked || hasUpcoming}
                     onClick={() => act(s.id, `/student/slots/${s.id}/book`, "Slot booked.")}
                   >
-                    {s.seats_left === 0 ? "Full" : "Book"}
+                    {s.seats_left === 0 ? "Full" : hasUpcoming ? "1 slot limit" : "Book"}
                   </button>
                 )}
               </div>
