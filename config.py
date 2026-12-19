@@ -6,7 +6,7 @@ from dotenv import load_dotenv
 
 BASE_DIR = Path(__file__).resolve().parent
 
-load_dotenv()
+load_dotenv(BASE_DIR / ".env")
 
 
 def normalize_database_url(url):

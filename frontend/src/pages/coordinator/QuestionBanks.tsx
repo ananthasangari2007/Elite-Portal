@@ -58,7 +58,24 @@ function isFullstackDomain(domain: any): boolean {
 export default function QuestionBanks() {
   const { push } = useToast();
   const { data: domains } = useApi<any[]>("/coordinator/domains");
-  const { data: evalStatus, reload: reloadEvalStatus } = useApi<any>("/coordinator/evaluator/status");
+  const { data: evalStatus, loading: evalLoading, setData: setEvalStatus } = useApi<any>("/coordinator/evaluator/status");
+  const [checkingSandbox, setCheckingSandbox] = useState(false);
+
+  async function refreshSandboxStatus() {
+    setCheckingSandbox(true);
+    try {
+      const fresh = await api.get<any>("/coordinator/evaluator/status");
+      setEvalStatus(fresh);
+      push(
+        `Sandbox status: ${fresh?.status_label || fresh?.status || "updated"}`,
+        fresh?.status === "connected" ? "success" : "info"
+      );
+    } catch (e: any) {
+      push(e.message || "Failed to check sandbox status.", "error");
+    } finally {
+      setCheckingSandbox(false);
+    }
+  }
 
   const [domainId, setDomainId] = useState<string>("");
   const selectedDomain = domains?.find((d) => String(d.id) === domainId) || null;
@@ -554,10 +571,12 @@ export default function QuestionBanks() {
           </div>
           <button
             type="button"
-            onClick={() => reloadEvalStatus()}
+            disabled={checkingSandbox || evalLoading}
+            onClick={refreshSandboxStatus}
             className="btn-secondary !px-2.5 !py-1 text-[11px] shrink-0"
           >
-            Refresh Check
+            {checkingSandbox ? <Spinner className="h-3 w-3" /> : null}
+            {checkingSandbox ? "Checking..." : "Refresh Check"}
           </button>
         </div>
       )}
