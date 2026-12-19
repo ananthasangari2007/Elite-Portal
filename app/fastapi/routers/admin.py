@@ -6,6 +6,7 @@ import secrets
 import string
 from typing import Optional
 
+from pydantic import BaseModel
 from fastapi import APIRouter, Depends, Query, Request
 
 from app.fastapi.auth import require_roles
@@ -471,6 +472,43 @@ def auto_release_assessment(
     )
     db.session.commit()
     return ok({"message": "Assessment auto-released.", "assessment": assessment_public(assessment)})
+
+
+class ReopenStudentPayload(BaseModel):
+    student_id: int
+    extra_attempts: int = 1
+
+
+@router.post("/admin/assessments/{assessment_id}/reopen-student")
+def reopen_assessment_for_student(
+    assessment_id: int,
+    payload: ReopenStudentPayload,
+    current_user: User = Depends(require_roles("admin")),
+):
+    assessment = db.session.get(Assessment, assessment_id)
+    student = db.session.get(User, payload.student_id)
+    if assessment is None or student is None or student.role != "student":
+        raise ApiError("Assessment or student not found.", 404, "not_found")
+    db.session.add(
+        AssessmentAuthorization(
+            assessment_id=assessment.id,
+            student_id=student.id,
+            authorized_by=current_user.id,
+            authorization_type="student_unlock",
+            extra_attempts=max(1, min(payload.extra_attempts, 5)),
+            reason="Admin reopened assessment for student",
+            is_active=True,
+        )
+    )
+    audit(
+        current_user.id,
+        "assessment.reopen_student",
+        target_type="Assessment",
+        target_id=assessment.id,
+        description=f"Assessment '{assessment.title}' reopened for {student.email}",
+    )
+    db.session.commit()
+    return ok({"message": "Assessment reopened for student."})
 
 
 # ── Elite Tasks ───────────────────────────────────────────────────────────

@@ -211,6 +211,7 @@ function TerminatedAttempts() {
 
 function ReopenModal({ assessment, onClose, onSaved }: { assessment: any; onClose: () => void; onSaved: () => void }) {
   const [scheduledEnd, setScheduledEnd] = useState("");
+  const [forAll, setForAll] = useState(false);
   const [busy, setBusy] = useState(false);
   const { push } = useToast();
 
@@ -220,6 +221,8 @@ function ReopenModal({ assessment, onClose, onSaved }: { assessment: any; onClos
       await api.post(`/admin/assessments/${assessment.id}/reopen`, {
         scheduled_end: fromIstInput(scheduledEnd),
       });
+      // Release-for-all lifts schedule locks for every student; it does not add attempts.
+      if (forAll) await api.post(`/admin/assessments/${assessment.id}/auto-release`);
       push("Assessment reopened.", "success");
       onSaved();
     } catch (err: any) {
@@ -250,6 +253,10 @@ function ReopenModal({ assessment, onClose, onSaved }: { assessment: any; onClos
         <Field label="New scheduled end" hint="Leave blank to keep the existing window.">
           <input type="datetime-local" className="input" value={scheduledEnd} onChange={(e) => setScheduledEnd(e.target.value)} />
         </Field>
+        <label className="flex items-center gap-2 text-sm text-slate-700">
+          <input type="checkbox" checked={forAll} onChange={(e) => setForAll(e.target.checked)} />
+          Release to all students (ignore schedule window)
+        </label>
       </div>
     </Modal>
   );

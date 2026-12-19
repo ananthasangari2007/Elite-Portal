@@ -318,6 +318,8 @@ def assessment_public(assessment, include_questions: bool = False, include_answe
         "total_marks": assessment.total_marks,
         "time_limit_minutes": assessment.time_limit_minutes,
         "max_attempts": assessment.max_attempts,
+        "pass_mark": assessment.pass_mark,
+        "required_level_ids": assessment.required_level_ids or [],
         "shuffle_options": assessment.shuffle_options,
         "shuffle_questions": assessment.shuffle_questions,
         "show_results_after": assessment.show_results_after,
@@ -328,6 +330,9 @@ def assessment_public(assessment, include_questions: bool = False, include_answe
         "instructions": assessment.instructions,
         "available": assessment.is_available,
         "question_count": len(assessment.questions),
+        # Flags only; the codes themselves stay staff-side.
+        "requires_start_otp": bool(assessment.start_otp),
+        "requires_finish_otp": bool(assessment.finish_otp),
         "published_at": iso(assessment.published_at),
         "created_at": iso(assessment.created_at),
     }

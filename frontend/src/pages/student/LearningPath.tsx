@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
-import { CheckCircle2, ChevronRight, Circle, Lock, PlayCircle } from "lucide-react";
+import { CheckCircle2, ChevronRight, ClipboardCheck, Circle, Lock, PlayCircle } from "lucide-react";
 import clsx from "clsx";
 import { useApi } from "../../lib/hooks";
 import { Card, EmptyState, PageHeader, PageLoader, ProgressBar, Tabs } from "../../components/ui";
@@ -137,15 +137,28 @@ export default function LearningPathPage() {
                       <div className="flex flex-wrap items-center gap-2">
                         <span className="text-xs font-semibold text-slate-500">Day {day.day_number}</span>
                         {day.current && <span className="badge-blue">Current Topic</span>}
-                        {day.completed && <span className="badge-green">Completed</span>}
+                        {day.cleared ? (
+                          <span className="badge-green">Cleared</span>
+                        ) : (
+                          day.completed && <span className="badge-green">Completed</span>
+                        )}
                       </div>
                       <p className="mt-0.5 font-medium text-slate-800">{day.title}</p>
                       <p className="text-xs text-slate-500">
                         {day.material_count} material(s) · {day.assessment_count} assessment(s)
                       </p>
+                      {day.needs_assessment && day.level_assessment && (
+                        <p className="mt-1 text-xs font-medium text-amber-600">
+                          Take the level assessment and score at least {day.level_assessment.pass_mark} to unlock the next level.
+                        </p>
+                      )}
                     </div>
                     {locked ? (
-                      <span className="text-xs font-medium text-slate-400">Complete previous day</span>
+                      <span className="text-xs font-medium text-slate-400">Pass the previous level assessment</span>
+                    ) : day.needs_assessment && day.level_assessment ? (
+                      <Link to={`/student/assessments?id=${day.level_assessment.id}`} className="btn-primary">
+                        <ClipboardCheck className="h-4 w-4" /> Take assessment
+                      </Link>
                     ) : (
                       <Link to={`/student/learning/${day.id}`} className="btn-secondary">
                         <PlayCircle className="h-4 w-4" /> Open <ChevronRight className="h-4 w-4" />

@@ -5,6 +5,7 @@ import { useApi } from "../../lib/hooks";
 import { Card, EmptyState, Field, Modal, PageHeader, PageLoader, StatusBadge } from "../../components/ui";
 import { useToast } from "../../components/ui/Toast";
 import { formatDateTime, fromIstInput, humanize } from "../../lib/format";
+import { AssessmentOtpModal } from "../../components/AssessmentOtpModal";
 
 export const ALL_COMPILER_LANGUAGES = [
   { id: "cpp", label: "C++ (G++)" },
@@ -35,6 +36,8 @@ export default function AssessmentBuilder() {
   const [domainId, setDomainId] = useState<string>("");
   const [assessments, setAssessments] = useState<any[]>([]);
   const [loading, setLoading] = useState(false);
+  const [otpAssessmentId, setOtpAssessmentId] = useState<number | null>(null);
+  const [otpKind, setOtpKind] = useState<"start" | "finish">("start");
   const [showModal, setShowModal] = useState(false);
   const [batchCount, setBatchCount] = useState<number>(5);
   const [form, setForm] = useState({
@@ -55,6 +58,8 @@ export default function AssessmentBuilder() {
     scheduled_end: "",
     instructions: "",
     total_marks: "",
+    pass_mark: "",
+    required_level_ids: [] as number[],
     allowed_languages: ALL_COMPILER_LANGUAGES.map((l) => l.id),
   });
   const [questions, setQuestions] = useState<any[]>([]);
@@ -174,6 +179,8 @@ export default function AssessmentBuilder() {
         time_limit_minutes: form.time_limit_minutes ? Number(form.time_limit_minutes) : null,
         max_attempts: Number(form.max_attempts),
         total_marks: form.total_marks ? Number(form.total_marks) : undefined,
+        pass_mark: form.learning_day_id && form.pass_mark ? Number(form.pass_mark) : undefined,
+        required_level_ids: form.learning_day_id ? [] : form.required_level_ids,
         shuffle_options: form.shuffle_options,
         shuffle_questions: form.shuffle_questions,
         show_results_after: form.show_results_after,
@@ -212,6 +219,8 @@ export default function AssessmentBuilder() {
         scheduled_end: "",
         instructions: "",
         total_marks: "",
+        pass_mark: "",
+        required_level_ids: [],
         allowed_languages: ALL_COMPILER_LANGUAGES.map((l) => l.id),
       });
       setQuestions([]);
@@ -326,7 +335,17 @@ export default function AssessmentBuilder() {
                       Publish
                     </button>
                   )}
-                  {a.status === "published" && (
+                  {a.status !== "closed" && (
+                    <>
+                      <button className="btn-secondary !px-2.5 !py-1 text-xs" onClick={() => { setOtpKind("start"); setOtpAssessmentId(a.id); }}>
+                        Login OTP
+                      </button>
+                      <button className="btn-secondary !px-2.5 !py-1 text-xs" onClick={() => { setOtpKind("finish"); setOtpAssessmentId(a.id); }}>
+                        Exit OTP
+                      </button>
+                    </>
+                  )}
+                  {(a.status === "published" || a.status === "scheduled") && (
                     <button className="btn-secondary !px-2.5 !py-1 text-xs" onClick={() => close(a.id)}>
                       Close
                     </button>
@@ -337,6 +356,8 @@ export default function AssessmentBuilder() {
           ))}
         </div>
       )}
+
+      <AssessmentOtpModal assessmentId={otpAssessmentId} kind={otpKind} onClose={() => setOtpAssessmentId(null)} />
 
       {/* Assessment Creator Modal */}
       <Modal
@@ -499,6 +520,43 @@ export default function AssessmentBuilder() {
               />
             </Field>
           </div>
+
+          {form.learning_day_id ? (
+            <Field label="Pass mark (marks needed to clear this level)">
+              <input
+                type="number"
+                className="input"
+                min="0"
+                placeholder="Empty = no pass requirement"
+                value={form.pass_mark}
+                onChange={(e) => setForm({ ...form, pass_mark: e.target.value })}
+              />
+            </Field>
+          ) : (
+            <div className="rounded-xl border border-slate-200 p-4 space-y-2">
+              <p className="text-sm font-semibold">Levels students must clear first</p>
+              <p className="text-xs text-slate-500">Leave empty to let every student attend.</p>
+              <div className="grid gap-1 sm:grid-cols-2">
+                {days.map((d) => (
+                  <label key={d.id} className="flex items-center gap-2 text-sm">
+                    <input
+                      type="checkbox"
+                      checked={form.required_level_ids.includes(d.id)}
+                      onChange={(e) =>
+                        setForm({
+                          ...form,
+                          required_level_ids: e.target.checked
+                            ? [...form.required_level_ids, d.id]
+                            : form.required_level_ids.filter((x) => x !== d.id),
+                        })
+                      }
+                    />
+                    Day {d.day_number}: {d.title}
+                  </label>
+                ))}
+              </div>
+            </div>
+          )}
 
           {/* Allowed Compilers Selection (When Coding Assessment is Selected) */}
           {form.assessment_type === "coding" && (
@@ -796,6 +854,11 @@ export default function AssessmentBuilder() {
                           + Add Test Case
                         </button>
                       </div>
+                      <p className="text-xs text-slate-500">
+                        Web (HTML/CSS/JS) questions: put one check per line in Input and leave Expected Output empty.
+                        Checks: <code>exists form</code>, <code>exists input[type=email]</code>, <code>count input 2</code>,{" "}
+                        <code>text h1 Portfolio</code>, <code>label Email</code>, <code>contains Hello</code>, <code>source display:flex</code> (raw HTML incl. CSS, JS, React).
+                      </p>
                       {q.coding.test_cases.map((tc: any, ti: number) => (
                         <div
                           key={ti}
@@ -821,6 +884,18 @@ export default function AssessmentBuilder() {
                               setQuestions(nq);
                             }}
                           />
+                          <label className="flex items-center gap-2 text-xs text-slate-600 sm:col-span-2">
+                            <input
+                              type="checkbox"
+                              checked={!!tc.is_sample}
+                              onChange={(e) => {
+                                const nq = [...questions];
+                                nq[i].coding.test_cases[ti].is_sample = e.target.checked;
+                                setQuestions(nq);
+                              }}
+                            />
+                            Sample (students can run this case before submitting)
+                          </label>
                         </div>
                       ))}
                     </div>

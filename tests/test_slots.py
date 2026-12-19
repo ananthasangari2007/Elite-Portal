@@ -218,3 +218,112 @@ def test_coordinator_creates_and_cancels_slots(client):
     assert [s["id"] for s in client.get("/api/v1/coordinator/slots").json()["data"]] == [slot_id]
     assert client.post(f"/api/v1/coordinator/slots/{slot_id}/cancel").status_code == 200
     assert client.get(f"/api/v1/coordinator/slots/{slot_id}/bookings").json()["data"] == []
+
+
+def test_slot_auto_closes_at_limit_and_reopens_on_cancel(client):
+    ids = _setup()
+    slot_id = _slot(ids["exam"], ids["dsa"], start_in_hours=3, capacity=1)
+    assert login(client, "s@test.com", "student").status_code == 200
+    res = _book(client, slot_id)
+    assert res.status_code == 200
+    # The confirmation carries the booked slot so the window can show it.
+    body = res.json()["data"]
+    assert body["slot"]["id"] == slot_id and body["slot"]["seats_left"] == 0
+    assert db.session.get(ExamSlot, slot_id).status == "closed"
+    assert client.get("/api/v1/student/slots").json()["data"] == []
+
+    booking_id = body["id"]
+    assert client.post(f"/api/v1/student/bookings/{booking_id}/cancel").status_code == 200
+    assert db.session.get(ExamSlot, slot_id).status == "open"
+    assert len(client.get("/api/v1/student/slots").json()["data"]) == 1
+
+
+def test_stale_open_slot_cannot_be_oversold(client):
+    ids = _setup()
+    slot_id = _slot(ids["exam"], ids["dsa"], start_in_hours=3, capacity=2)
+    # Simulates another worker having taken the last seat after this request read the slot.
+    slot = db.session.get(ExamSlot, slot_id)
+    slot.booked_count = 2
+    db.session.commit()
+    assert login(client, "s@test.com", "student").status_code == 200
+    res = _book(client, slot_id)
+    assert res.status_code == 409 and res.json()["error"]["code"] == "slot_full"
+
+
+def test_faculty_manager_opens_slot_with_limit(client):
+    ids = _setup()
+    faculty = make_user("fac@test.com", "faculty")
+    assign(faculty, domain("DSA"), "faculty")
+    assert login(client, "fac@test.com", "faculty").status_code == 200
+    now = datetime.utcnow()
+    res = client.post(
+        "/api/v1/coordinator/slots",
+        json={
+            "assessment_id": ids["exam"],
+            "starts_at": _iso(now + timedelta(hours=2)),
+            "ends_at": _iso(now + timedelta(hours=4)),
+            "capacity": 25,
+        },
+    )
+    assert res.status_code == 200, res.text
+    assert res.json()["data"]["capacity"] == 25
+    assert len(client.get("/api/v1/coordinator/slots").json()["data"]) == 1
+
+
+def test_batch_slots_in_venue_close_reopen_and_delete(client):
+    ids = _setup()
+    assert login(client, "coord@test.com", "coordinator").status_code == 200
+    now = datetime.utcnow()
+    res = client.post(
+        "/api/v1/coordinator/slots/batch",
+        json={
+            "assessment_id": ids["exam"],
+            "venue": "Main Lab 1",
+            "time_slots": [
+                {"starts_at": _iso(now + timedelta(hours=2)), "ends_at": _iso(now + timedelta(hours=4)), "capacity": 10},
+                {"starts_at": _iso(now + timedelta(hours=5)), "ends_at": _iso(now + timedelta(hours=7)), "capacity": 15},
+            ],
+        },
+    )
+    assert res.status_code == 200, res.text
+    created = res.json()["data"]
+    assert len(created) == 2
+    assert all(s["venue"] == "Main Lab 1" for s in created)
+    s1, s2 = created[0]["id"], created[1]["id"]
+
+    # Close and reopen slot 1
+    assert client.post(f"/api/v1/coordinator/slots/{s1}/close").json()["data"]["status"] == "closed"
+    assert client.post(f"/api/v1/coordinator/slots/{s1}/reopen").json()["data"]["status"] == "open"
+
+    # Student books slot 1, then manager deletes slot 1 (bookings cleaned up without FK error)
+    client.post("/api/v1/auth/logout")
+    assert login(client, "s@test.com", "student").status_code == 200
+    assert _book(client, s1).status_code == 200
+    client.post("/api/v1/auth/logout")
+
+    assert login(client, "coord@test.com", "coordinator").status_code == 200
+    assert client.delete(f"/api/v1/coordinator/slots/{s1}").status_code == 200
+    remaining = client.get("/api/v1/coordinator/slots").json()["data"]
+    assert [s["id"] for s in remaining] == [s2]
+
+
+def test_one_active_slot_per_student_and_full_slot_visible_in_my_bookings(client):
+    ids = _setup()
+    s1 = _slot(ids["exam"], ids["dsa"], start_in_hours=2, capacity=1)
+    s2 = _slot(ids["exam"], ids["dsa"], start_in_hours=5, capacity=5)
+
+    assert login(client, "s@test.com", "student").status_code == 200
+    book1 = _book(client, s1)
+    assert book1.status_code == 200
+    booking_id = book1.json()["data"]["id"]
+
+    # Full slot (status='closed') must still appear in student's own upcoming bookings
+    mine = client.get("/api/v1/student/bookings").json()["data"]
+    assert [b["slot"]["id"] for b in mine["upcoming"]] == [s1]
+
+    # Second simultaneous slot booking is blocked until the first is cancelled
+    second = _book(client, s2)
+    assert second.status_code == 409 and second.json()["error"]["code"] == "already_has_booking"
+
+    assert client.post(f"/api/v1/student/bookings/{booking_id}/cancel").status_code == 200
+    assert _book(client, s2).status_code == 200
