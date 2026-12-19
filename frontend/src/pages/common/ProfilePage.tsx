@@ -45,6 +45,7 @@ export default function ProfilePage() {
   const [pwBusy, setPwBusy] = useState(false);
   const [pw, setPw] = useState({ current_password: "", new_password: "", confirm: "" });
   const [standing, setStanding] = useState<Standing | null>(null);
+  const [avatarBusy, setAvatarBusy] = useState(false);
   const fileRef = useRef<HTMLInputElement>(null);
   const isStudent = user?.role === "student";
 
@@ -107,6 +108,7 @@ export default function ProfilePage() {
     const fd = new FormData();
     fd.append("file", file);
     fd.append("folder", "avatars");
+    setAvatarBusy(true);
     try {
       const meta = await api.upload<any>("/uploads", fd);
       const res = await api.patch<any>("/auth/profile", { avatar_url: meta.preview_url });
@@ -115,7 +117,10 @@ export default function ProfilePage() {
       loadStanding();
       push("Profile photo updated.", "success");
     } catch (err: any) {
-      push(err.message, "error");
+      push(err?.message || "Could not upload profile photo.", "error");
+    } finally {
+      setAvatarBusy(false);
+      e.target.value = "";
     }
   }
 
@@ -132,7 +137,10 @@ export default function ProfilePage() {
             <div className="relative">
               <Avatar name={me.name} src={me.avatar_url} size={96} />
               <button
-                className="absolute -bottom-1 -right-1 flex h-9 w-9 items-center justify-center rounded-full bg-brand-600 text-white shadow-sm hover:bg-brand-700"
+                type="button"
+                disabled={avatarBusy}
+                aria-label="Upload profile photo"
+                className="absolute -bottom-1 -right-1 flex h-9 w-9 items-center justify-center rounded-full bg-brand-600 text-white shadow-sm hover:bg-brand-700 disabled:opacity-60"
                 onClick={() => fileRef.current?.click()}
               >
                 <Upload className="h-4 w-4" />

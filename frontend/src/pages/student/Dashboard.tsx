@@ -23,6 +23,7 @@ import { useAuth } from "../../lib/auth";
 import { useApi } from "../../lib/hooks";
 import { formatDate, formatDateTime, formatDuration, formatPoints, getIstGreeting, humanize, relativeTime } from "../../lib/format";
 import { Avatar, Badge, Card, EmptyState, ErrorState, PageLoader, ProgressBar } from "../../components/ui";
+import mascotBunny from "../../assets/mascot-bunny.png";
 
 interface NextDayInfo {
   id: number;
@@ -149,6 +150,17 @@ export default function StudentDashboard() {
   const { data: notifications } = useApi<NotificationItem[]>("/notifications");
   const [showAllDomains, setShowAllDomains] = useState(false);
   const [selectedStreakDate, setSelectedStreakDate] = useState<string | null>(null);
+  const [bunnyHopping, setBunnyHopping] = useState(false);
+  const [bunnyTapCount, setBunnyTapCount] = useState(0);
+
+  const bunnyGreetings = ["Hiii!", "You got this!", "Yay! ✨", "Keep going!"];
+  const bunnyText = bunnyHopping ? bunnyGreetings[bunnyTapCount % bunnyGreetings.length] : "Hiii!";
+
+  function handleBunnyTap() {
+    setBunnyTapCount((c) => c + 1);
+    setBunnyHopping(false);
+    window.requestAnimationFrame(() => setBunnyHopping(true));
+  }
 
   const unreadCount = useMemo(
     () => (notifications || []).filter((n) => !n.is_read).length,
@@ -174,16 +186,11 @@ export default function StudentDashboard() {
   const identityBits = [user?.register_number, user?.department].filter(Boolean);
   const greetingText = getIstGreeting(outletCtx?.istNow ?? new Date());
   const featured = data.continue_learning;
+  const enrolledDomains = data.progress || [];
   const otherDomains = featured
     ? data.progress.filter((d) => d.domain_id !== featured.domain_id)
     : data.progress;
   const visibleOtherDomains = showAllDomains ? otherDomains : otherDomains.slice(0, 3);
-
-  const segmentTotal = featured ? Math.min(Math.max(featured.published_days, 0), 12) : 0;
-  const segmentDone =
-    featured && featured.published_days > 0 && segmentTotal > 0
-      ? Math.round((featured.completed_days / featured.published_days) * segmentTotal)
-      : 0;
 
   const primaryHref = featured?.next_day
     ? `/student/learning/${featured.next_day.id}`
@@ -216,22 +223,51 @@ export default function StudentDashboard() {
                   <Avatar name={user?.name} src={user?.avatar_url} size={38} />
                 </div>
                 <div className="min-w-0 flex-1">
-                  <h1
-                    className="break-words font-normal not-italic leading-[1.2] tracking-[-0.01em] text-white"
-                    style={{
-                      fontFamily: "Georgia, serif",
-                      fontSize: "clamp(1.375rem, 1.95vw, 1.95rem)",
-                      fontWeight: 400,
-                      fontStyle: "normal",
-                    }}
-                  >
-                    {greetingText}, {fullName}
-                  </h1>
-                  {identityBits.length > 0 && (
-                    <p className="mt-1.5 truncate text-xs font-medium text-white/80">
-                      {identityBits.join(" · ")}
-                    </p>
-                  )}
+                  <div className="flex flex-wrap items-center gap-2.5 sm:gap-3">
+                    <div className="min-w-0">
+                      <h1
+                        className="break-words font-normal not-italic leading-[1.15] tracking-[-0.01em] text-white"
+                        style={{
+                          fontFamily: "Georgia, serif",
+                          fontSize: "clamp(1.375rem, 1.95vw, 1.95rem)",
+                          fontWeight: 400,
+                          fontStyle: "normal",
+                        }}
+                      >
+                        {greetingText}, {fullName}
+                      </h1>
+                      {identityBits.length > 0 && (
+                        <p className="mt-0.5 truncate text-xs font-medium text-white/80">
+                          {identityBits.join(" · ")}
+                        </p>
+                      )}
+                    </div>
+                    <button
+                      type="button"
+                      onClick={handleBunnyTap}
+                      onAnimationEnd={() => setBunnyHopping(false)}
+                      aria-label="Say hi to mascot"
+                      className="group relative inline-flex shrink-0 cursor-pointer items-center select-none rounded-xl p-0.5 transition-transform hover:scale-110 active:scale-95 focus:outline-none"
+                    >
+                      <img
+                        src={mascotBunny}
+                        alt="Dashboard bunny mascot"
+                        data-keep-colors
+                        className={clsx(
+                          "h-11 w-auto drop-shadow-[0_4px_10px_rgba(15,23,42,0.35)] transition-transform group-hover:-rotate-6 sm:h-14",
+                          bunnyHopping ? "animate-mascot-boop" : "animate-mascot-wave"
+                        )}
+                      />
+                      <span
+                        className={clsx(
+                          "-ml-1.5 -mt-6 rounded-full bg-white/95 px-2 py-0.5 text-[10px] font-bold tracking-tight text-indigo-700 shadow-sm ring-1 ring-indigo-200/70 transition-transform",
+                          bunnyHopping && "scale-110"
+                        )}
+                      >
+                        {bunnyText}
+                      </span>
+                    </button>
+                  </div>
                 </div>
               </div>
 
@@ -247,53 +283,40 @@ export default function StudentDashboard() {
             </div>
 
             <div className="space-y-3 pt-0.5">
-              <div className="flex items-center gap-3 sm:gap-3.5">
-                <div
-                  className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-brand-500 text-xs font-bold text-white shadow-sm ring-1 ring-white/20 sm:h-11 sm:w-11 sm:text-sm"
-                  style={safeHexColor(featured?.color) ? { backgroundColor: safeHexColor(featured?.color) } : undefined}
-                >
-                  {featured ? featured.code.slice(0, 3) : <BookOpen className="h-5 w-5" />}
-                </div>
-                <div className="min-w-0 flex-1">
-                  <h2 className="break-words text-base font-semibold tracking-tight text-white/95 sm:text-lg lg:text-[22px] lg:leading-snug">
-                    {featured?.next_day
-                      ? `Keep going with ${featured.name}`
-                      : featured
-                        ? `All caught up in ${featured.name}`
-                        : "Start your Elite learning journey"}
-                  </h2>
-                  <p className="mt-0.5 break-words text-xs text-indigo-100/80 sm:text-sm">
-                    {featured?.next_day
-                      ? `Next up: Day ${featured.next_day.day_number} - ${featured.next_day.title}`
-                      : featured
-                        ? `${featured.completed_days} of ${featured.published_days} published days completed`
-                        : "Select your domains to unlock learning days, daily tasks, and assessments."}
+              {enrolledDomains.length > 0 ? (
+                <div className="space-y-2">
+                  <p className="text-[11px] font-semibold uppercase tracking-wider text-indigo-100/75">
+                    Your Selected Domains
                   </p>
-                </div>
-              </div>
-
-              {featured && segmentTotal > 0 && (
-                <div className="flex flex-wrap items-center gap-3">
-                  <div className="flex min-w-0 flex-1 items-center gap-1.5 max-w-xs" aria-label="Learning day progress">
-                    {Array.from({ length: segmentTotal }).map((_, idx) => {
-                      const done = idx < segmentDone;
-                      const current = idx === segmentDone && featured.completed_days < featured.published_days;
+                  <div className="flex flex-wrap items-center gap-2">
+                    {enrolledDomains.map((dom) => {
+                      const accent = safeHexColor(dom.color);
                       return (
-                        <span
-                          key={idx}
-                          className={clsx(
-                            "h-1.5 flex-1 rounded-full transition",
-                            done && "bg-emerald-400",
-                            current && "bg-amber-300",
-                            !done && !current && "bg-white/20"
-                          )}
-                        />
+                        <Link
+                          key={dom.domain_id}
+                          to={`/student/learning?domain=${dom.domain_id}`}
+                          className="inline-flex min-w-0 max-w-full items-center gap-2 rounded-xl border border-white/20 bg-white/10 px-3 py-1.5 text-xs font-medium text-white shadow-sm backdrop-blur-sm transition hover:bg-white/20 sm:text-sm"
+                        >
+                          <span
+                            className="flex h-6 w-6 shrink-0 items-center justify-center rounded-lg bg-brand-500/90 text-white ring-1 ring-white/20"
+                            style={accent ? { backgroundColor: accent } : undefined}
+                          >
+                            <BookOpen className="h-3.5 w-3.5" />
+                          </span>
+                          <span className="truncate">{dom.name}</span>
+                        </Link>
                       );
                     })}
                   </div>
-                  <span className="text-xs font-medium text-indigo-100/90">
-                    {featured.completed_days} of {featured.published_days} days ({featured.percent}%)
-                  </span>
+                </div>
+              ) : (
+                <div className="flex items-center gap-3">
+                  <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-brand-500 text-white shadow-sm ring-1 ring-white/20">
+                    <BookOpen className="h-5 w-5" />
+                  </div>
+                  <p className="text-xs text-indigo-100/85 sm:text-sm">
+                    Select your domains to unlock learning days, daily tasks, and assessments.
+                  </p>
                 </div>
               )}
 
@@ -311,6 +334,15 @@ export default function StudentDashboard() {
                 >
                   <Target className="h-4 w-4" />
                   Daily Elite Task
+                </Link>
+                <Link
+                  to="/student/points"
+                  className="inline-flex items-center gap-2 rounded-xl border border-amber-300/35 bg-white/10 px-3.5 py-2.5 text-sm font-semibold text-white shadow-sm backdrop-blur-sm transition hover:bg-white/20"
+                  title="View Elite points history"
+                >
+                  <Award className="h-4 w-4 text-amber-300" />
+                  <span>{formatPoints(data.total_points)}</span>
+                  <span className="text-xs font-medium text-indigo-100/85">Elite points</span>
                 </Link>
               </div>
             </div>

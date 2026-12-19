@@ -106,3 +106,39 @@ def test_public_visibility_rules(client):
     assert login(client, "v@test.com", "student").status_code == 200
     assert client.get("/api/v1/profiles/pub_one").status_code == 404
     assert client.get("/api/v1/profiles/nobody").status_code == 404
+
+
+def test_student_avatar_upload_and_display(client):
+    make_user("av@test.com", "student")
+    assert login(client, "av@test.com", "student").status_code == 200
+    csrf = client.get("/api/v1/auth/csrf").json()["data"]["csrf_token"]
+
+    # Non-image avatar rejected
+    bad = client.post(
+        "/api/v1/uploads",
+        headers={"X-CSRF-Token": csrf},
+        data={"folder": "avatars"},
+        files={"file": ("notes.txt", b"hello", "text/plain")},
+    )
+    assert bad.status_code == 400
+
+    # Valid PNG avatar saved under avatars/ and readable via preview_url
+    png_bytes = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01\x08\x02\x00\x00\x00\x90wS\xde\x00\x00\x00\x0cIDATx\x9cc```\x00\x00\x00\x04\x00\x01\xf6\x178U\x00\x00\x00\x00IEND\xaeB`\x82"
+    up = client.post(
+        "/api/v1/uploads",
+        headers={"X-CSRF-Token": csrf},
+        data={"folder": "avatars"},
+        files={"file": ("avatar.png", png_bytes, "image/png")},
+    )
+    assert up.status_code == 201, up.text
+    meta = up.json()["data"]
+    assert meta["file_key"].startswith("avatars/")
+    assert meta["preview_url"].startswith("/api/v1/files/avatars/")
+
+    prof = _patch(client, avatar_url=meta["preview_url"])
+    assert prof.status_code == 200
+    assert prof.json()["data"]["user"]["avatar_url"] == meta["preview_url"]
+
+    img_resp = client.get(meta["preview_url"])
+    assert img_resp.status_code == 200
+    assert img_resp.content == png_bytes

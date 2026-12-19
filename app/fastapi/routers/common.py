@@ -58,6 +58,8 @@ _UUID_PREFIX_RE = re.compile(r"^[0-9a-f]{32}_(.+)$")
 def _can_read_key(user: Optional[User], key: str) -> bool:
     if key.startswith("avatars/"):
         return True
+    if key.startswith("evidence/") and User.query.filter_by(avatar_url=f"/api/v1/files/{key}").first() is not None:
+        return True
     if not user:
         return False
     if user.role == "admin":
@@ -220,12 +222,17 @@ def upload(
     folder: Optional[str] = Form(None),
     user: User = Depends(get_current_user),
 ):
-    target_folder = folder or "general"
+    requested_folder = (folder or "general").strip().lower()
+    target_folder = requested_folder or "general"
     if user.role == "student":
-        target_folder = "evidence"
+        target_folder = "avatars" if requested_folder == "avatars" else "evidence"
 
     max_bytes = int(getattr(Config, "MAX_UPLOAD_BYTES", 25 * 1024 * 1024))
     try:
+        if target_folder == "avatars":
+            ext = Path(file.filename or "").suffix.lstrip(".").lower()
+            if ext not in {"png", "jpg", "jpeg", "webp", "gif"}:
+                raise ValueError("Profile photo must be a PNG, JPG, JPEG, WEBP, or GIF image.")
         validate_upload(file, max_bytes=max_bytes)
         meta = save_file(file, folder=target_folder)
     except ValueError as exc:
