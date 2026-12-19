@@ -1,14 +1,14 @@
 """Add booked_count to exam_slot so seats can be claimed atomically.
 
-Revision ID: a1b2c3d4e5f6
-Revises: f9d1e3a5b7c9
+Revision ID: e8f9a0b1c2d3
+Revises: a1b2c3d4e5f6
 Create Date: 2026-12-18
 """
 from alembic import op
 import sqlalchemy as sa
 
-revision = "a1b2c3d4e5f6"
-down_revision = "f9d1e3a5b7c9"
+revision = "e8f9a0b1c2d3"
+down_revision = "a1b2c3d4e5f6"
 branch_labels = None
 depends_on = None
 
