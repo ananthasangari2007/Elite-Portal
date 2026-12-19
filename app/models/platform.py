@@ -1,4 +1,5 @@
 from datetime import datetime
+from sqlalchemy import text
 
 from app import db
 
@@ -72,9 +73,24 @@ class TaskEvidence(db.Model):
     point_ledger_entry = db.relationship("PointLedger", foreign_keys=[point_ledger_id])
 
     __table_args__ = (
-        db.UniqueConstraint("student_id", "task_id", "submission_date",
-                            name="uq_daily_task_evidence_per_task"),
-        # One submission per student per task per business day
+        db.Index(
+            "uq_daily_task_evidence_per_task",
+            "student_id",
+            "task_id",
+            "submission_date",
+            unique=True,
+            sqlite_where=text("status != 'rejected'"),
+            postgresql_where=text("status != 'rejected'"),
+        ),
+        db.Index(
+            "ix_task_evidence_student_task_date_status",
+            "student_id",
+            "task_id",
+            "submission_date",
+            "status",
+        ),
+        # One active (pending/approved) submission per student per task per business day;
+        # rejected submissions allow same-day resubmission.
     )
 
 

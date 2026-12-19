@@ -1,4 +1,5 @@
 from datetime import datetime
+from sqlalchemy import text
 
 from app import db
 
@@ -13,9 +14,11 @@ class Assessment(db.Model):
     title = db.Column(db.String(200), nullable=False)
     description = db.Column(db.Text)
     assessment_type = db.Column(db.String(30), nullable=False, index=True)
-    # Types: mcq | coding | betting
+    # Types: mcq | coding | mixed | betting
     grading_mode = db.Column(db.String(30), default="automatic", nullable=False)
     # automatic | manual
+    is_dynamic = db.Column(db.Boolean, default=False, nullable=False)
+    dynamic_config = db.Column(db.JSON, default=dict, nullable=True)
     attendance_points = db.Column(db.Integer, default=5, nullable=False)
     allowed_languages = db.Column(db.JSON, default=list, nullable=True)
     # List of allowed compilers/languages: e.g. ["python3", "c", "cpp", "java", "javascript", "web"]
@@ -75,16 +78,25 @@ class AssessmentQuestion(db.Model):
     assessment_id = db.Column(db.Integer, db.ForeignKey("assessment.id"), nullable=False, index=True)
     question_type = db.Column(db.String(30), nullable=False)
     # Types: mcq | coding
+    title = db.Column(db.String(255), nullable=True)
     question_text = db.Column(db.Text, nullable=False)
     marks = db.Column(db.Integer, default=1, nullable=False)
     display_order = db.Column(db.Integer, default=0, nullable=False)
+    difficulty = db.Column(db.String(20), nullable=True, index=True)
     # For coding questions
+    input_format = db.Column(db.Text)
+    output_format = db.Column(db.Text)
     constraints = db.Column(db.Text)
     sample_input = db.Column(db.Text)
     sample_output = db.Column(db.Text)
+    allowed_languages = db.Column(db.JSON, nullable=True)
     explanation = db.Column(db.Text)
     # For MCQ: correct option stored server-side
     created_at = db.Column(db.DateTime, default=datetime.utcnow, nullable=False)
+
+    __table_args__ = (
+        db.Index("ix_assessment_question_pool", "assessment_id", "question_type"),
+    )
 
     assessment = db.relationship("Assessment", back_populates="questions")
     options = db.relationship("AssessmentOption", back_populates="question",
@@ -148,6 +160,7 @@ class AssessmentAttempt(db.Model):
     points_override_reason = db.Column(db.Text)
     # Integrity flags
     integrity_flags = db.Column(db.JSON, default=list)
+    assigned_question_ids = db.Column(db.JSON, nullable=True)
     # Set when proctoring ended the test; null for normal submissions.
     terminated_reason = db.Column(db.String(200))
     authorization_id = db.Column(
@@ -170,6 +183,14 @@ class AssessmentAttempt(db.Model):
 
     __table_args__ = (
         db.Index("ix_attempt_assessment_student", "assessment_id", "student_id"),
+        db.Index(
+            "uq_attempt_active_student_assessment",
+            "assessment_id",
+            "student_id",
+            unique=True,
+            sqlite_where=text("status = 'in_progress'"),
+            postgresql_where=text("status = 'in_progress'"),
+        ),
     )
 
 

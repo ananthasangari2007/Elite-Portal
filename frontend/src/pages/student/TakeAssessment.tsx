@@ -367,14 +367,21 @@ export default function TakeAssessment() {
   const screenStreamRef = useRef<MediaStream | null>(null);
   const dropdownRef = useRef<HTMLDivElement | null>(null);
 
-  // Filter compilers available for this assessment (from coordinator's allowed_languages)
+  // Filter compilers available for this assessment and current question
   const availableCompilers = useMemo(() => {
-    const allowed = data?.assessment?.allowed_languages;
-    if (Array.isArray(allowed) && allowed.length > 0) {
-      return ALL_COMPILERS.filter((c) => allowed.includes(c.id));
+    const assessmentAllowed = data?.assessment?.allowed_languages;
+    const currentQ = data?.questions?.[idx];
+    const qAllowed = currentQ?.allowed_languages;
+    let pool = ALL_COMPILERS;
+    if (Array.isArray(assessmentAllowed) && assessmentAllowed.length > 0) {
+      pool = pool.filter((c) => assessmentAllowed.includes(c.id));
     }
-    return ALL_COMPILERS;
-  }, [data?.assessment?.allowed_languages]);
+    if (Array.isArray(qAllowed) && qAllowed.length > 0) {
+      const qPool = pool.filter((c) => qAllowed.includes(c.id));
+      if (qPool.length > 0) pool = qPool;
+    }
+    return pool;
+  }, [data?.assessment?.allowed_languages, data?.questions, idx]);
 
   // Close dropdown on outside click
   useEffect(() => {
@@ -1156,6 +1163,18 @@ export default function TakeAssessment() {
                 <>
                 {/* Problem Statement Header matching Image 3 style */}
                 <div>
+                  {(current.title || current.difficulty) && (
+                    <div className="flex flex-wrap items-center gap-2 mb-2">
+                      {current.title && (
+                        <h1 className="text-lg font-bold text-white tracking-tight">{current.title}</h1>
+                      )}
+                      {current.difficulty && (
+                        <span className="rounded-full bg-slate-800 px-2.5 py-0.5 text-[11px] font-semibold capitalize text-slate-300 border border-slate-700">
+                          {current.difficulty}
+                        </span>
+                      )}
+                    </div>
+                  )}
                   <h2 className="text-base font-bold text-[#f87171] tracking-tight mb-2">
                     Problem Statement
                   </h2>
@@ -1163,6 +1182,27 @@ export default function TakeAssessment() {
                     {current.question_text}
                   </div>
                 </div>
+
+                {(current.input_format || current.output_format) && (
+                  <div className="grid gap-3 sm:grid-cols-2">
+                    {current.input_format && (
+                      <div className="rounded-xl bg-[#161a24] p-3.5 border border-slate-800">
+                        <h3 className="text-[11px] font-bold text-sky-400 uppercase tracking-wider mb-1">
+                          Input Format
+                        </h3>
+                        <p className="text-xs text-slate-300 whitespace-pre-wrap">{current.input_format}</p>
+                      </div>
+                    )}
+                    {current.output_format && (
+                      <div className="rounded-xl bg-[#161a24] p-3.5 border border-slate-800">
+                        <h3 className="text-[11px] font-bold text-emerald-400 uppercase tracking-wider mb-1">
+                          Output Format
+                        </h3>
+                        <p className="text-xs text-slate-300 whitespace-pre-wrap">{current.output_format}</p>
+                      </div>
+                    )}
+                  </div>
+                )}
 
                 {/* Constraints */}
                 {current.constraints && (
