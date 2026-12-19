@@ -33,8 +33,10 @@ export default function StudentAssessments() {
   const { push } = useToast();
 
   const list = data || [];
+  const hasAttemptsRemaining = (a: any) =>
+    (a.attempts_remaining ?? Math.max((a.effective_max_attempts ?? a.max_attempts) - a.attempts_used, 0)) > 0;
   const filtered = list.filter((a) => {
-    if (tab === "available") return (a.available && a.attempts_used < a.max_attempts) || a.active_attempt_id;
+    if (tab === "available") return (a.available && hasAttemptsRemaining(a)) || a.active_attempt_id;
     if (tab === "completed") return a.latest_attempt;
     return true;
   });
@@ -89,7 +91,7 @@ export default function StudentAssessments() {
           {
             key: "available",
             label: "Available",
-            count: list.filter((a) => (a.available && a.attempts_used < a.max_attempts) || a.active_attempt_id).length,
+            count: list.filter((a) => (a.available && hasAttemptsRemaining(a)) || a.active_attempt_id).length,
           },
           {
             key: "completed",
@@ -157,7 +159,8 @@ export default function StudentAssessments() {
                       </span>
                     )}
                     <span className="inline-flex items-center gap-1">
-                      <RotateCcw className="h-3.5 w-3.5" /> {a.attempts_used}/{a.max_attempts} attempts
+                      <RotateCcw className="h-3.5 w-3.5" /> {a.attempts_used}/
+                      {a.effective_max_attempts ?? (a.attempts_used + (a.attempts_remaining ?? 0))} attempts
                     </span>
                     {a.scheduled_end && (
                       <span className="inline-flex items-center gap-1">
@@ -363,7 +366,7 @@ export default function StudentAssessments() {
                     <Maximize2 className="h-4 w-4 text-brand-600" />
                     <div>
                       <p className="font-medium text-slate-800">Fullscreen required</p>
-                      <p className="text-[11px] text-slate-400">Leaving fullscreen or switching tabs ends the test at once</p>
+                      <p className="text-[11px] text-slate-400">Leaving fullscreen, switching tabs, or switching windows ends the test at once</p>
                     </div>
                   </div>
                 </div>

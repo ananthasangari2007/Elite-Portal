@@ -1,19 +1,22 @@
 import { useState } from "react";
 import { Link, useParams } from "react-router-dom";
 import {
+  AlertTriangle,
   ArrowLeft,
   Award,
   CheckCircle2,
   ClipboardCheck,
+  ExternalLink,
   Layers,
   Mail,
+  RotateCcw,
+  ShieldAlert,
   ShieldCheck,
   UserCheck,
   XCircle,
 } from "lucide-react";
 import { api } from "../../lib/api";
 import { useApi } from "../../lib/hooks";
-import { useToast } from "../../components/ui/Toast";
 import { formatDateTime, formatPoints, humanize } from "../../lib/format";
 import {
   Avatar,
@@ -21,12 +24,16 @@ import {
   Card,
   EmptyState,
   ErrorState,
+  Field,
   MetricCard,
+  Modal,
   PageHeader,
   PageLoader,
   ProgressBar,
+  Spinner,
   StatusBadge,
 } from "../../components/ui";
+import { useToast } from "../../components/ui/Toast";
 
 type StudentDetailPayload = {
   student: {
@@ -87,6 +94,8 @@ type StudentDetailPayload = {
     history: {
       attempt_id: number;
       assessment_id: number;
+      attempt_number: number;
+      attempt_state: string;
       assessment_name: string;
       domain: string | null;
       assessment_type: string | null;
@@ -96,8 +105,33 @@ type StudentDetailPayload = {
       attended: boolean;
       score: number | null;
       total_marks: number | null;
+      percentage: number | null;
       attendance_points: number | null;
       total_points_awarded: number | null;
+      terminated_reason: string | null;
+      is_terminated: boolean;
+      proctoring_status: "terminated" | "flagged" | "clean";
+      submission_mode: string;
+      violation_timestamp: string | null;
+      can_reopen: boolean;
+      reopen_info: {
+        authorization_id: number;
+        reopened_by_name: string;
+        reopened_at: string | null;
+        reason: string | null;
+      } | null;
+    }[];
+    reopenings?: {
+      authorization_id: number;
+      assessment_id: number;
+      assessment_name: string;
+      domain: string | null;
+      source_attempt_id: number | null;
+      attempt_number: number | null;
+      status: "reopened" | "used" | "inactive";
+      reason: string;
+      reopened_by_name: string;
+      reopened_at: string | null;
     }[];
   };
 };
@@ -143,34 +177,48 @@ function DomainEditor({ studentId, enrolledIds, onSaved }: { studentId: number; 
   );
 }
 
-function ReopenForStudent({ assessmentId, studentId }: { assessmentId: number; studentId: number }) {
-  const [busy, setBusy] = useState(false);
-  const { push } = useToast();
-  async function reopen() {
-    setBusy(true);
-    try {
-      await api.post(`/admin/assessments/${assessmentId}/reopen-student`, { student_id: studentId, extra_attempts: 1 });
-      push("Assessment reopened for this student.", "success");
-    } catch (err: any) {
-      push(err.message, "error");
-    } finally {
-      setBusy(false);
-    }
-  }
-  return <button className="btn-secondary" onClick={reopen} disabled={busy}>Reopen</button>;
-}
-
 export default function AdminStudentDetail() {
   const { studentId } = useParams();
+  const { push } = useToast();
   const { data, loading, error, reload } = useApi<StudentDetailPayload>(
     studentId ? `/admin/students/${studentId}` : null
   );
+  const [reopenTarget, setReopenTarget] = useState<{
+    attemptId: number;
+    assessmentId: number;
+    assessmentName: string;
+  } | null>(null);
+  const [reopenReason, setReopenReason] = useState("");
+  const [reopening, setReopening] = useState(false);
 
   if (loading) return <PageLoader label="Loading student profile" />;
   if (error) return <ErrorState message={error} onRetry={reload} />;
   if (!data) return <EmptyState title="Student not found" />;
 
   const { student, domains, points, points_history, assessments } = data;
+  const pendingReopenings = (assessments.reopenings || []).filter((r) => r.status === "reopened");
+
+  async function confirmReopen() {
+    if (!reopenTarget || reopening) return;
+    setReopening(true);
+    try {
+      await api.post(
+        `/admin/students/${student.id}/assessments/${reopenTarget.assessmentId}/reopen`,
+        {
+          attempt_id: reopenTarget.attemptId,
+          reason: reopenReason.trim() || undefined,
+        }
+      );
+      push("Assessment reopened for the student.", "success");
+      setReopenTarget(null);
+      setReopenReason("");
+      await reload();
+    } catch (err: any) {
+      push(err?.message || "Failed to reopen assessment.", "error");
+    } finally {
+      setReopening(false);
+    }
+  }
 
   return (
     <div className="space-y-6">
@@ -383,7 +431,7 @@ export default function AdminStudentDetail() {
         subtitle={`${assessments.summary.total_attended} attended · ${assessments.summary.total_absent} absent · ${assessments.summary.total_attempts} total`}
         pad={false}
       >
-        {!assessments.history.length ? (
+        {!assessments.history.length && !pendingReopenings.length ? (
           <EmptyState
             icon={<ShieldCheck className="h-6 w-6" />}
             title="No assessment attempts yet"
@@ -397,19 +445,64 @@ export default function AdminStudentDetail() {
                   <th>Assessment Name</th>
                   <th>Domain</th>
                   <th>Date</th>
-                  <th>Attendance Status</th>
-                  <th>Attempt Status</th>
+                  <th>Attendance</th>
+                  <th>Attempt &amp; Proctoring</th>
                   <th className="text-right">Score</th>
-                  <th />
+                  <th className="text-right">Actions</th>
                 </tr>
               </thead>
               <tbody>
+                {pendingReopenings.map((r) => (
+                  <tr key={`reopen-${r.authorization_id}`} className="bg-violet-50/40">
+                    <td>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <p className="font-medium text-slate-800">{r.assessment_name}</p>
+                        {r.attempt_number && <Badge tone="violet">Attempt {r.attempt_number}</Badge>}
+                      </div>
+                      <p className="text-xs text-violet-700">
+                        Reopened by {r.reopened_by_name} · {r.reason}
+                      </p>
+                    </td>
+                    <td className="text-slate-600">{r.domain || "—"}</td>
+                    <td className="whitespace-nowrap text-slate-500">
+                      {r.reopened_at ? formatDateTime(r.reopened_at) : "—"}
+                    </td>
+                    <td>
+                      <Badge tone="violet">Pending Attempt</Badge>
+                    </td>
+                    <td>
+                      <Badge tone="violet">Reopened</Badge>
+                    </td>
+                    <td className="text-right font-medium text-slate-500">Pending</td>
+                    <td className="text-right">
+                      {r.source_attempt_id && (
+                        <Link
+                          to={`/admin/students/${student.id}/attempts/${r.source_attempt_id}`}
+                          className="btn-secondary !px-2.5 !py-1.5 text-xs"
+                        >
+                          History
+                        </Link>
+                      )}
+                    </td>
+                  </tr>
+                ))}
                 {assessments.history.map((item) => (
                   <tr key={item.attempt_id}>
                     <td>
-                      <p className="font-medium text-slate-800">{item.assessment_name}</p>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <p className="font-medium text-slate-800">{item.assessment_name}</p>
+                        {item.attempt_number && (
+                          <Badge tone="slate">Attempt {item.attempt_number}</Badge>
+                        )}
+                      </div>
                       {item.assessment_type && (
                         <p className="text-xs text-slate-400">{humanize(item.assessment_type)}</p>
+                      )}
+                      {item.reopen_info && (
+                        <p className="mt-0.5 text-[11px] text-violet-700">
+                          Reopened by {item.reopen_info.reopened_by_name}
+                          {item.reopen_info.reason ? ` (${item.reopen_info.reason})` : ""}
+                        </p>
                       )}
                     </td>
                     <td className="text-slate-600">{item.domain || "—"}</td>
@@ -430,15 +523,62 @@ export default function AdminStudentDetail() {
                       )}
                     </td>
                     <td>
-                      <StatusBadge status={item.status} />
+                      <div className="space-y-1">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          {item.is_terminated ? (
+                            <Badge tone="red">
+                              <ShieldAlert className="h-3 w-3" /> Terminated
+                            </Badge>
+                          ) : (
+                            <StatusBadge status={item.status} />
+                          )}
+                          {!item.is_terminated && item.proctoring_status === "flagged" && (
+                            <Badge tone="amber">
+                              <AlertTriangle className="h-3 w-3" /> Flagged
+                            </Badge>
+                          )}
+                        </div>
+                        {item.terminated_reason && (
+                          <p className="max-w-xs text-xs font-medium text-rose-700">
+                            {item.terminated_reason}
+                          </p>
+                        )}
+                      </div>
                     </td>
                     <td className="text-right font-medium text-slate-800">
-                      {item.score != null
-                        ? `${item.score}${item.total_marks != null ? ` / ${item.total_marks}` : ""}`
-                        : "—"}
+                      <div>
+                        {item.score != null
+                          ? `${item.score}${item.total_marks != null ? ` / ${item.total_marks}` : ""}`
+                          : "—"}
+                      </div>
+                      {item.percentage != null && (
+                        <p className="text-xs text-slate-400">{item.percentage}%</p>
+                      )}
                     </td>
                     <td className="text-right">
-                      <ReopenForStudent assessmentId={item.assessment_id} studentId={student.id} />
+                      <div className="flex justify-end gap-2">
+                        <Link
+                          to={`/admin/students/${student.id}/attempts/${item.attempt_id}`}
+                          className="btn-secondary !px-2.5 !py-1.5 text-xs"
+                        >
+                          <ExternalLink className="h-3.5 w-3.5" /> Details
+                        </Link>
+                        {item.can_reopen && (
+                          <button
+                            type="button"
+                            className="btn-primary !px-2.5 !py-1.5 text-xs"
+                            onClick={() =>
+                              setReopenTarget({
+                                attemptId: item.attempt_id,
+                                assessmentId: item.assessment_id,
+                                assessmentName: item.assessment_name,
+                              })
+                            }
+                          >
+                            <RotateCcw className="h-3.5 w-3.5" /> Reopen
+                          </button>
+                        )}
+                      </div>
                     </td>
                   </tr>
                 ))}
@@ -447,6 +587,70 @@ export default function AdminStudentDetail() {
           </div>
         )}
       </Card>
+
+      <Modal
+        open={!!reopenTarget}
+        onClose={() => !reopening && setReopenTarget(null)}
+        title="Reopen Assessment"
+        subtitle="Authorize another attempt while preserving existing history"
+        size="sm"
+        footer={
+          <>
+            <button
+              type="button"
+              className="btn-secondary"
+              onClick={() => setReopenTarget(null)}
+              disabled={reopening}
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              className="btn-primary"
+              onClick={confirmReopen}
+              disabled={reopening}
+            >
+              {reopening ? (
+                <>
+                  <Spinner className="h-4 w-4 text-white" />
+                  <span>Reopening…</span>
+                </>
+              ) : (
+                <>
+                  <RotateCcw className="h-4 w-4" />
+                  <span>Confirm Reopen</span>
+                </>
+              )}
+            </button>
+          </>
+        }
+      >
+        {reopenTarget && (
+          <div className="space-y-4">
+            <div className="rounded-xl border border-slate-200 bg-slate-50 p-3.5 text-sm">
+              <p className="text-slate-600">
+                Student: <strong className="text-slate-900">{student.name}</strong>
+              </p>
+              <p className="mt-1 text-slate-600">
+                Assessment: <strong className="text-slate-900">{reopenTarget.assessmentName}</strong>
+              </p>
+            </div>
+            <p className="text-sm text-slate-600">
+              Confirming will allow a separate new attempt for this student while keeping the
+              previous attempt, score, and proctoring logs intact.
+            </p>
+            <Field label="Reopening Reason (optional)">
+              <textarea
+                className="input min-h-[80px]"
+                placeholder="e.g. Verified accidental fullscreen exit"
+                value={reopenReason}
+                disabled={reopening}
+                onChange={(e) => setReopenReason(e.target.value)}
+              />
+            </Field>
+          </div>
+        )}
+      </Modal>
     </div>
   );
 }

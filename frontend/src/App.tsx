@@ -19,6 +19,7 @@ const PublicProfile = lazy(() => import("./pages/common/PublicProfile"));
 const StudentDashboard = lazy(() => import("./pages/student/Dashboard"));
 const LearningPathPage = lazy(() => import("./pages/student/LearningPath"));
 const LearningDayPage = lazy(() => import("./pages/student/LearningDay"));
+const PdfPreviewPage = lazy(() => import("./pages/student/PdfPreview"));
 const StudentAssessments = lazy(() => import("./pages/student/Assessments"));
 const TakeAssessment = lazy(() => import("./pages/student/TakeAssessment"));
 const StudentTasks = lazy(() => import("./pages/student/Tasks"));
@@ -57,6 +58,7 @@ const FacultyAuthorizations = lazy(() => import("./pages/faculty/Authorizations"
 const AdminDashboard = lazy(() => import("./pages/admin/Dashboard"));
 const AdminStudents = lazy(() => import("./pages/admin/Students"));
 const AdminStudentDetail = lazy(() => import("./pages/admin/StudentDetail"));
+const AdminAttemptDetail = lazy(() => import("./pages/admin/AttemptDetail"));
 const AdminStudentAuthorizations = lazy(() => import("./pages/admin/StudentAuthorizations"));
 const AdminUsers = lazy(() => import("./pages/admin/Users"));
 const AdminDomains = lazy(() => import("./pages/admin/Domains"));
@@ -140,6 +142,14 @@ export default function App() {
             element={
               <ProtectedRoute roles={["student"]}>
                 <LearningDayPage />
+              </ProtectedRoute>
+            }
+          />
+          <Route
+            path="/student/learning/:dayId/materials/:materialId"
+            element={
+              <ProtectedRoute roles={["student"]}>
+                <PdfPreviewPage />
               </ProtectedRoute>
             }
           />
@@ -408,6 +418,14 @@ export default function App() {
             element={
               <ProtectedRoute roles={["admin"]}>
                 <AdminStudentDetail />
+              </ProtectedRoute>
+            }
+          />
+          <Route
+            path="/admin/students/:studentId/attempts/:attemptId"
+            element={
+              <ProtectedRoute roles={["admin"]}>
+                <AdminAttemptDetail />
               </ProtectedRoute>
             }
           />

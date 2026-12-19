@@ -85,11 +85,24 @@ export default function LearningDayPage() {
                           {m.file_size_display ? ` · ${m.file_size_display}` : ""}
                         </p>
                       </div>
-                      {(m.url || m.file_key) && (
-                        <a href={m.url || `/api/v1/files/${m.file_key}`} target="_blank" rel="noreferrer" className="btn-secondary !px-3 !py-1.5">
-                          <ExternalLink className="h-4 w-4" /> Open
-                        </a>
-                      )}
+                      {(m.url || m.file_key) &&
+                        (m.material_type === "pdf" ? (
+                          <Link
+                            to={`/student/learning/${dayId}/materials/${m.id}`}
+                            className="btn-secondary !px-3 !py-1.5"
+                          >
+                            <FileText className="h-4 w-4" /> Open
+                          </Link>
+                        ) : (
+                          <a
+                            href={m.url || `/api/v1/files/${m.file_key}`}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="btn-secondary !px-3 !py-1.5"
+                          >
+                            <ExternalLink className="h-4 w-4" /> Open
+                          </a>
+                        ))}
                     </div>
                   );
                 })}

@@ -66,6 +66,20 @@ interface StudentResultItem {
   attendance_points: number;
   total_points_awarded: number;
   points_rule_applied: string | null;
+  terminated_reason?: string | null;
+  previous_attempts?: {
+    attempt_id: number;
+    attempt_number: number;
+    status: string;
+    can_view_detail: boolean;
+    score: number | null;
+    total_marks: number;
+    percent: number | null;
+    total_points_awarded: number;
+    terminated_reason: string | null;
+    submitted_at: string | null;
+    graded_at: string | null;
+  }[];
   show_results_after: string;
   show_correct_answers: boolean;
   started_at: string | null;
@@ -382,6 +396,43 @@ export default function MyResults() {
                         )}
                       </div>
                     </div>
+
+                    {item.terminated_reason && (
+                      <p className="text-xs font-medium text-rose-700">
+                        Test ended: {item.terminated_reason}
+                      </p>
+                    )}
+
+                    {item.previous_attempts && item.previous_attempts.length > 0 && (
+                      <div className="space-y-1 pt-1">
+                        <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-400">
+                          Previous Attempts
+                        </p>
+                        <div className="flex flex-wrap gap-2">
+                          {item.previous_attempts.map((prev) => {
+                            const label = `Attempt ${prev.attempt_number}: ${
+                              prev.score !== null ? `${prev.score}/${prev.total_marks}` : humanize(prev.status)
+                            }${prev.terminated_reason ? " (Terminated)" : ""}`;
+                            return prev.can_view_detail ? (
+                              <Link
+                                key={prev.attempt_id}
+                                to={`/student/results/${prev.attempt_id}`}
+                                className="rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1 text-[11px] font-medium text-slate-700 hover:border-brand-300 hover:text-brand-700"
+                              >
+                                {label}
+                              </Link>
+                            ) : (
+                              <span
+                                key={prev.attempt_id}
+                                className="rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1 text-[11px] text-slate-500"
+                              >
+                                {label}
+                              </span>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    )}
 
                     {item.result_visibility === "released" && pct !== null ? (
                       <div className="max-w-md pt-1">

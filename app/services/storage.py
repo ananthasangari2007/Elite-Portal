@@ -22,7 +22,7 @@ ALLOWED_EXTENSIONS = {
     "zip", "rar", "7z", "doc", "docx", "ppt", "pptx",
     "xls", "xlsx", "csv", "txt", "md", "json",
     "py", "js", "ts", "tsx", "java", "c", "cpp", "cs", "ipynb",
-    "mp4", "webm", "mp3",
+    "mp4", "webm", "mov", "m4v", "ogg", "mp3",
 }
 
 _FILENAME_STRIP = re.compile(r"[^A-Za-z0-9_.-]")
@@ -172,20 +172,33 @@ def save_file(upload, folder: str = "general") -> dict:
     }
 
 
-def file_url(key: str, expires: int = 3600) -> str | None:
+def file_url(
+    key: str,
+    expires: int = 3600,
+    download: bool = False,
+    download_name: str | None = None,
+) -> str | None:
     if not key:
         return None
     if r2_configured():
         try:
+            params: dict[str, str] = {"Bucket": _cfg("R2_BUCKET_NAME"), "Key": key}
+            clean_name = secure_filename(download_name or Path(key).name) or "file"
+            disposition = "attachment" if download else "inline"
+            params["ResponseContentDisposition"] = f'{disposition}; filename="{clean_name}"'
+            guessed_type = mimetypes.guess_type(clean_name)[0]
+            if guessed_type:
+                params["ResponseContentType"] = guessed_type
             return _client().generate_presigned_url(
                 "get_object",
-                Params={"Bucket": _cfg("R2_BUCKET_NAME"), "Key": key},
+                Params=params,
                 ExpiresIn=expires,
             )
         except Exception:
             _logger.exception("Could not sign R2 URL")
             return None
-    return f"/api/v1/files/{key}"
+    base = f"/api/v1/files/{key}"
+    return f"{base}?download=1" if download else base
 
 
 def read_local(key: str):

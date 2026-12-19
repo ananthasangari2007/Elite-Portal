@@ -194,7 +194,7 @@ def material_public(material, include_url: bool = True) -> dict:
         "duration_minutes": material.duration_minutes,
         "display_order": material.display_order,
         "status": material.status,
-        "tags": material.tags or [],
+        "tags": list(material.tags) if isinstance(material.tags, list) else [],
         "created_at": iso(material.created_at),
     }
 
@@ -342,6 +342,10 @@ def assessment_public(assessment, include_questions: bool = False, include_answe
 
 
 def attempt_public(attempt, include_detail: bool = False) -> dict:
+    from app.services.proctoring import proctoring_summary
+
+    proc = proctoring_summary(attempt)
+    reopen_auth = getattr(attempt, "reopen_authorization", None)
     data = {
         "id": attempt.id,
         "assessment_id": attempt.assessment_id,
@@ -365,6 +369,16 @@ def attempt_public(attempt, include_detail: bool = False) -> dict:
         "total_points_awarded": attempt.total_points_awarded,
         "points_rule_applied": attempt.points_rule_applied,
         "terminated_reason": attempt.terminated_reason,
+        "is_terminated": proc["is_terminated"],
+        "proctoring_status": proc["proctoring_status"],
+        "submission_mode": proc["submission_mode"],
+        "violation_timestamp": proc["violation_timestamp"],
+        "authorization_id": getattr(attempt, "authorization_id", None),
+        "reopened_by_name": (
+            reopen_auth.authorizer.name if reopen_auth and reopen_auth.authorizer else None
+        ),
+        "reopened_at": iso(reopen_auth.created_at) if reopen_auth else None,
+        "reopen_reason": reopen_auth.reason if reopen_auth else None,
     }
     if include_detail:
         data["answers"] = [
@@ -390,6 +404,7 @@ def attempt_public(attempt, include_detail: bool = False) -> dict:
             for c in attempt.coding_submissions
         ]
         data["integrity_flags"] = attempt.integrity_flags or []
+        data["violations"] = proc["violations"]
     return data
 
 

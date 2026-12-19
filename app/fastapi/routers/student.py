@@ -64,6 +64,7 @@ from app.services.otp import code_for
 from app.services.portal import (
     active_announcements,
     apply_betting_points,
+    award_assessment_points_once,
     award_points,
     business_date,
     can_submit_daily_task,
@@ -276,8 +277,10 @@ def _student_assessment_access(assessment: Assessment, student_id: int):
     attempts_remaining = max(total_allowed_attempts - completed_count, 0)
 
     lock_reason = None
-    # "scheduled" is a published assessment with a window; the window checks below gate it.
-    if assessment.status not in ("published", "scheduled") and not has_proctor_open:
+    # "scheduled" is a published assessment with a window; "closed" opens only on unlock/proctor reopen.
+    if assessment.status == "closed" and not has_student_unlock and not has_proctor_open:
+        lock_reason = "not_published"
+    elif assessment.status not in ("published", "scheduled", "closed") and not has_proctor_open:
         lock_reason = "not_published"
     elif missing_levels(student_id, assessment) and not has_proctor_open:
         lock_reason = "levels_not_cleared"
@@ -681,6 +684,28 @@ def materials(
     return ok(paged["items"], meta=paged["meta"])
 
 
+@router.get("/student/materials/{material_id}")
+def material_detail(material_id: int, user: User = Depends(require_roles("student"))):
+    material = db.session.get(LearningMaterial, material_id)
+    if material is None or material.learning_day is None:
+        raise ApiError("Material not found.", 404, "not_found")
+    day = material.learning_day
+    _require_domain(user, day.domain_id)
+    if day.status not in ("published", "locked") or material.status != "published":
+        raise ApiError("This learning material is not available.", 403, "not_published")
+
+    return ok(
+        {
+            **material_public(material),
+            "domain_id": day.domain_id,
+            "domain": domain_public(day.domain, include_counts=False),
+            "day_id": day.id,
+            "day_number": day.day_number,
+            "day_title": day.title,
+        }
+    )
+
+
 @router.get("/student/assessments")
 def assessments(
     domain_id: Optional[int] = Query(None),
@@ -711,7 +736,7 @@ def assessments(
         mine = by_assessment.get(a.id, [])
         active = next((x for x in mine if x.status == "in_progress"), None)
         latest = mine[0] if mine else None
-        accessible, lock_reason, remaining, used_count, _ = _student_assessment_access(a, user.id)
+        accessible, lock_reason, remaining, used_count, auths = _student_assessment_access(a, user.id)
         result.append(
             {
                 **assessment_public(a),
@@ -720,6 +745,11 @@ def assessments(
                 "missing_levels": missing_levels(user.id, a) if lock_reason == "levels_not_cleared" else [],
                 "attempts_used": used_count,
                 "attempts_remaining": remaining,
+                "effective_max_attempts": used_count + remaining,
+                "has_reopen_unlock": any(
+                    auth.authorization_type == "student_unlock" and auth.student_id == user.id
+                    for auth in auths
+                ),
                 "active_attempt_id": active.id if active else None,
                 "latest_attempt": attempt_public(latest) if latest else None,
                 "is_past": bool(a.scheduled_end and a.scheduled_end < now),
@@ -735,7 +765,11 @@ def assessment_instructions(assessment_id: int, user: User = Depends(require_rol
         raise ApiError("Assessment not found.", 404, "not_found")
     _require_domain(user, assessment.domain_id)
 
-    attempts = AssessmentAttempt.query.filter_by(student_id=user.id, assessment_id=assessment.id).all()
+    attempts = (
+        AssessmentAttempt.query.filter_by(student_id=user.id, assessment_id=assessment.id)
+        .order_by(AssessmentAttempt.started_at.desc(), AssessmentAttempt.id.desc())
+        .all()
+    )
     completed = [a for a in attempts if a.status != "in_progress"]
     active = next((a for a in attempts if a.status == "in_progress"), None)
     accessible, lock_reason, remaining, used_count, auths = _student_assessment_access(assessment, user.id)
@@ -748,6 +782,11 @@ def assessment_instructions(assessment_id: int, user: User = Depends(require_rol
             "missing_levels": missing_levels(user.id, assessment) if lock_reason == "levels_not_cleared" else [],
             "attempts_used": used_count,
             "attempts_remaining": remaining,
+            "effective_max_attempts": used_count + remaining,
+            "has_reopen_unlock": any(
+                auth.authorization_type == "student_unlock" and auth.student_id == user.id
+                for auth in auths
+            ),
             "active_attempt_id": active.id if active else None,
             "latest_result": attempt_public(completed[0]) if completed else None,
             "is_authorized": len(auths) > 0,
@@ -789,6 +828,27 @@ def start_attempt(
         else:
             raise ApiError("This assessment is not currently available.", 403, "not_available")
 
+    used_auth_ids = {
+        row[0]
+        for row in db.session.query(AssessmentAttempt.authorization_id)
+        .filter(
+            AssessmentAttempt.student_id == user.id,
+            AssessmentAttempt.assessment_id == assessment.id,
+            AssessmentAttempt.authorization_id.isnot(None),
+        )
+        .all()
+    }
+    unused_unlock = next(
+        (
+            a
+            for a in sorted(auths, key=lambda x: x.created_at)
+            if a.authorization_type == "student_unlock"
+            and a.student_id == user.id
+            and a.id not in used_auth_ids
+        ),
+        None,
+    )
+
     client_ip = request.client.host if request.client else None
     attempt = AssessmentAttempt(
         assessment_id=assessment.id,
@@ -797,6 +857,7 @@ def start_attempt(
         started_at=now_utc(),
         total_marks=assessment.total_marks,
         attended=True,
+        authorization_id=unused_unlock.id if unused_unlock else None,
         ip_address=client_ip,
         integrity_flags=[],
     )
@@ -903,27 +964,16 @@ def submit_attempt(
         else:
             attendance_pts = getattr(attempt.assessment, "attendance_points", 0) or 0
             total_pts = score + attendance_pts
-            if total_pts > 0:
-                try:
-                    existing_entry = find_ledger_entry(
-                        student_id=user.id,
-                        transaction_type="assessment",
-                        reference_type="AssessmentAttempt",
-                        reference_id=attempt.id,
-                    )
-                    if not existing_entry:
-                        award_points(
-                            student_id=user.id,
-                            points=total_pts,
-                            transaction_type="assessment",
-                            domain_id=attempt.assessment.domain_id,
-                            reference_type="AssessmentAttempt",
-                            reference_id=attempt.id,
-                            description=f"Assessment '{attempt.assessment.title}' (Score: {score} pts, Attendance: {attendance_pts} pts)",
-                            created_by=attempt.assessment.created_by or user.id,
-                        )
-                except Exception:
-                    logger.exception("Failed to award assessment points")
+            try:
+                award_assessment_points_once(
+                    attempt,
+                    points=total_pts,
+                    attendance_points=attendance_pts,
+                    description=f"Assessment '{attempt.assessment.title}' (Score: {score} pts, Attendance: {attendance_pts} pts)",
+                    created_by=attempt.assessment.created_by or user.id,
+                )
+            except Exception:
+                logger.exception("Failed to award assessment points")
     else:
         attempt.status = "submitted"
 

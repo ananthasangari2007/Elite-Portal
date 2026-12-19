@@ -150,12 +150,19 @@ class AssessmentAttempt(db.Model):
     integrity_flags = db.Column(db.JSON, default=list)
     # Set when proctoring ended the test; null for normal submissions.
     terminated_reason = db.Column(db.String(200))
+    authorization_id = db.Column(
+        db.Integer,
+        db.ForeignKey("assessment_authorization.id", use_alter=True, name="fk_attempt_authorization_id"),
+        nullable=True,
+        index=True,
+    )
     ip_address = db.Column(db.String(50))
     created_at = db.Column(db.DateTime, default=datetime.utcnow, nullable=False)
 
     assessment = db.relationship("Assessment", back_populates="attempts")
     student = db.relationship("User", back_populates="assessment_attempts", foreign_keys=[student_id])
     grader = db.relationship("User", foreign_keys=[graded_by])
+    reopen_authorization = db.relationship("AssessmentAuthorization", foreign_keys=[authorization_id])
     answers = db.relationship("AssessmentAnswer", back_populates="attempt",
                               cascade="all, delete-orphan")
     coding_submissions = db.relationship("CodingSubmission", back_populates="attempt",
@@ -218,6 +225,7 @@ class AssessmentAuthorization(db.Model):
     authorization_type = db.Column(db.String(50), nullable=False, default="student_unlock")
     # Types: student_unlock | proctor_open | admin_release
     extra_attempts = db.Column(db.Integer, default=1, nullable=False)
+    source_attempt_id = db.Column(db.Integer, db.ForeignKey("assessment_attempt.id"), nullable=True, index=True)
     valid_until = db.Column(db.DateTime, nullable=True)
     reason = db.Column(db.Text)
     is_active = db.Column(db.Boolean, default=True, nullable=False)
@@ -226,4 +234,5 @@ class AssessmentAuthorization(db.Model):
     assessment = db.relationship("Assessment", backref=db.backref("authorizations", lazy="dynamic"))
     student = db.relationship("User", foreign_keys=[student_id])
     authorizer = db.relationship("User", foreign_keys=[authorized_by])
+    source_attempt = db.relationship("AssessmentAttempt", foreign_keys=[source_attempt_id])
 

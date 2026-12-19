@@ -32,6 +32,7 @@ import { useToast } from "../../components/ui/Toast";
 import SplitPane from "../../components/ui/SplitPane";
 import type { CodeRunResult, SampleRunResponse } from "../../components/ui/CodeWorkspace";
 import { cachedSettings } from "../../lib/preferences";
+import { DEFAULT_PROCTOR_CONFIG, ProctorFocusMonitor, type ProctorViolationEvent } from "../../lib/proctorMonitor";
 
 const CodeEditor = lazy(() => import("../../components/ui/CodeEditor"));
 
@@ -360,6 +361,8 @@ export default function TakeAssessment() {
   // Armed once the gate first passes, so granting permissions during setup can never end a test.
   const armedRef = useRef(false);
   const reportedRef = useRef<Record<string, boolean>>({});
+  const proctorMonitorRef = useRef<ProctorFocusMonitor | null>(null);
+  const reportViolationRef = useRef<(event: string) => Promise<void>>(async () => {});
   const screenVideoRef = useRef<HTMLVideoElement | null>(null);
   const screenStreamRef = useRef<MediaStream | null>(null);
   const dropdownRef = useRef<HTMLDivElement | null>(null);
@@ -480,32 +483,50 @@ export default function TakeAssessment() {
   function endTest(reason: string) {
     armedRef.current = false;
     submittedRef.current = true;
+    proctorMonitorRef.current?.disarm("terminated");
     setEndedReason(reason);
     stopStreams();
     invalidateCache("/student");
   }
 
-  // Each loss is reported once; the server decides warn or terminate.
+  // Each loss is reported once per incident; the server decides warn or terminate.
   async function report(event: string) {
-    if (!armedRef.current || reportedRef.current[event]) return;
+    if (!armedRef.current || submittedRef.current || reportedRef.current[event]) return;
     reportedRef.current[event] = true;
     try {
       const res = await api.post<IntegrityResponse>(`/attempts/${attemptId}/integrity`, { event });
-      if (res.action === "terminated") endTest(res.reason || event);
-      else if (res.action === "warn") setWarningsLeft(res.warnings_left);
+      if (res.action === "terminated") {
+        endTest(res.reason || event);
+      } else if (res.action === "warn") {
+        setWarningsLeft(res.warnings_left);
+      }
     } catch {
       // Unrecorded loss: let the next occurrence try again.
       reportedRef.current[event] = false;
+      if (event === "application_switch" || event === "tab_hidden") {
+        proctorMonitorRef.current?.releaseIncidentLock();
+      }
     }
   }
+  reportViolationRef.current = report;
 
   const gatePassed = screenActive && isFullscreen;
   useEffect(() => {
-    if (!gatePassed || data?.finished || armedRef.current) return;
-    armedRef.current = true;
-    // Reload and exit are not violations, but the admin event log should show the gap.
-    if (data?.resumed) api.post(`/attempts/${attemptId}/integrity`, { event: "resumed" }).catch(() => {});
-  }, [gatePassed, data?.finished]);
+    if (loading || !data || data.finished || !gatePassed || submittedRef.current || armedRef.current) return;
+    // Wait briefly for fullscreen & screen-share transitions before arming, then allow startup grace for focus.
+    const armTimer = window.setTimeout(() => {
+      if (!screenStreamRef.current?.active || !document.fullscreenElement || submittedRef.current) return;
+      armedRef.current = true;
+      proctorMonitorRef.current?.arm({
+        isFullscreen: !!document.fullscreenElement,
+        hasFocus: document.hasFocus(),
+        visibilityState: document.visibilityState,
+      });
+      // Reload and exit are not violations, but the admin event log should show the gap.
+      if (data?.resumed) api.post(`/attempts/${attemptId}/integrity`, { event: "resumed" }).catch(() => {});
+    }, DEFAULT_PROCTOR_CONFIG.armSettleMs);
+    return () => window.clearTimeout(armTimer);
+  }, [gatePassed, loading, data?.finished, attemptId]);
 
   // A reloaded page starts with the server's count, not a fresh three.
   useEffect(() => {
@@ -513,30 +534,80 @@ export default function TakeAssessment() {
   }, [data?.warnings_left]);
 
   useEffect(() => {
-    if (data?.finished) return;
+    if (loading || !data || data.finished) return;
+
+    const getSnapshot = () => ({
+      armed: armedRef.current && !submittedRef.current,
+      isPrompting: isPromptingProctorRef.current,
+      hasFocus: document.hasFocus(),
+      visibilityState: document.visibilityState,
+      activeElementIsIframe: document.activeElement instanceof HTMLIFrameElement,
+    });
+
+    const monitor = new ProctorFocusMonitor({
+      getSnapshot,
+      onViolation: (event: ProctorViolationEvent) => {
+        if (event === "application_switch" || event === "tab_hidden") {
+          reportedRef.current[event] = false;
+        }
+        void reportViolationRef.current(event);
+      },
+    });
+    proctorMonitorRef.current = monitor;
+
     const onFullscreen = () => {
       const fs = !!document.fullscreenElement;
       setIsFullscreen(fs);
-      if (!fs) report("fullscreen_exit");
+      monitor.handleFullscreenChange(fs);
     };
+
     const onVisibility = () => {
-      if (document.visibilityState === "hidden") report("tab_hidden");
+      monitor.handleVisibilityChange({
+        visibilityState: document.visibilityState,
+        hasFocus: document.hasFocus(),
+        isPrompting: isPromptingProctorRef.current,
+      });
     };
+
+    const onWindowBlur = () => {
+      monitor.handleWindowBlur({
+        hasFocus: document.hasFocus(),
+        visibilityState: document.visibilityState,
+        isPrompting: isPromptingProctorRef.current,
+        activeElementIsIframe: document.activeElement instanceof HTMLIFrameElement,
+      });
+    };
+
+    const onWindowFocus = () => {
+      monitor.handleWindowFocus({
+        visibilityState: document.visibilityState,
+        hasFocus: document.hasFocus(),
+      });
+    };
+
     // Reload and close are not violations; stop reporting before the page goes.
     const onUnload = () => {
       armedRef.current = false;
+      monitor.disarm("beforeunload");
     };
+
     document.addEventListener("fullscreenchange", onFullscreen);
     document.addEventListener("visibilitychange", onVisibility);
+    window.addEventListener("blur", onWindowBlur);
+    window.addEventListener("focus", onWindowFocus);
     window.addEventListener("beforeunload", onUnload);
     return () => {
       document.removeEventListener("fullscreenchange", onFullscreen);
       document.removeEventListener("visibilitychange", onVisibility);
+      window.removeEventListener("blur", onWindowBlur);
+      window.removeEventListener("focus", onWindowFocus);
       window.removeEventListener("beforeunload", onUnload);
+      monitor.dispose();
+      proctorMonitorRef.current = null;
       armedRef.current = false;
       stopStreams();
     };
-  }, [data?.finished]);
+  }, [loading, data?.finished, attemptId]);
 
   // The preview video mounts after the stream exists, so bind it once it renders.
   useEffect(() => {
@@ -734,6 +805,7 @@ export default function TakeAssessment() {
         await api.post(`/attempts/${attemptId}/exit-otp`, { otp: finishOtp.trim() });
       }
       armedRef.current = false;
+      proctorMonitorRef.current?.disarm("exit_modal");
       setShowExitModal(false);
       navigate("/student/assessments");
     } catch (err: any) {
@@ -865,8 +937,8 @@ export default function TakeAssessment() {
             {armedRef.current ? "Restore proctoring to continue" : "Grant these to begin"}
           </h2>
           <p className="mt-2 text-sm text-slate-400">
-            The test shows only while your entire screen is shared and the page is fullscreen. Leaving fullscreen or
-            switching tabs ends the test.
+            The test shows only while your entire screen is shared and the page is fullscreen. Leaving fullscreen,
+            switching tabs, or switching away from the assessment window ends the test.
           </p>
           {warningsLeft != null && (
             <p role="alert" className="mt-3 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-200">
@@ -898,6 +970,7 @@ export default function TakeAssessment() {
           <button
             onClick={() => {
               armedRef.current = false;
+              proctorMonitorRef.current?.disarm("exit_to_assessments");
               navigate("/student/assessments");
             }}
             className="mt-6 text-xs text-slate-400 hover:text-slate-200"
