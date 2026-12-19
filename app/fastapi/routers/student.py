@@ -12,7 +12,7 @@ from typing import Any, List, Optional
 from fastapi import APIRouter, Depends, Query, Request
 from pydantic import BaseModel
 from sqlalchemy import or_
-from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 
 from app import db
 from app.fastapi.auth import ApiError, get_current_user, require_roles
@@ -59,6 +59,7 @@ from app.models.platform import (
     TaskEvidence,
 )
 from app.models.user import User
+from app.services.assessment_allocation import allocate_questions_for_attempt, get_allocated_questions
 from app.services.levels import level_state, missing_levels, previous_level
 from app.services.otp import code_for
 from app.services.portal import (
@@ -220,7 +221,7 @@ def _attempt_deadline(attempt: AssessmentAttempt):
 
 
 def _attempt_payload(attempt: AssessmentAttempt, resumed: bool = False):
-    questions = list(attempt.assessment.questions)
+    questions = get_allocated_questions(attempt.assessment, attempt)
     if attempt.assessment.shuffle_questions:
         seed = int(hashlib.sha256(f"q{attempt.id}".encode()).hexdigest(), 16) % (2**31)
         random.Random(seed).shuffle(questions)
@@ -849,20 +850,31 @@ def start_attempt(
         None,
     )
 
+    assigned_ids, attempt_total_marks = allocate_questions_for_attempt(assessment)
     client_ip = request.client.host if request.client else None
     attempt = AssessmentAttempt(
         assessment_id=assessment.id,
         student_id=user.id,
         status="in_progress",
         started_at=now_utc(),
-        total_marks=assessment.total_marks,
+        total_marks=attempt_total_marks,
         attended=True,
         authorization_id=unused_unlock.id if unused_unlock else None,
+        assigned_question_ids=assigned_ids or None,
         ip_address=client_ip,
         integrity_flags=[],
     )
     db.session.add(attempt)
-    db.session.commit()
+    try:
+        db.session.commit()
+    except IntegrityError:
+        db.session.rollback()
+        existing = AssessmentAttempt.query.filter_by(
+            student_id=user.id, assessment_id=assessment.id, status="in_progress"
+        ).first()
+        if existing:
+            return ok(_attempt_payload(existing, resumed=True))
+        raise
     return ok(_attempt_payload(attempt, resumed=False), 201)
 
 
@@ -891,6 +903,8 @@ def save_answer(attempt_id: int, payload: SaveAnswerPayload, user: User = Depend
     question = db.session.get(AssessmentQuestion, payload.question_id)
     if question is None or question.assessment_id != attempt.assessment_id:
         raise ApiError("Question does not belong to this assessment.", 400, "invalid_question")
+    if attempt.assigned_question_ids and question.id not in attempt.assigned_question_ids:
+        raise ApiError("Question is not assigned to this attempt.", 403, "invalid_question")
 
     option_id = payload.selected_option_id
     if option_id is not None:
@@ -1006,6 +1020,8 @@ def run_code_test(attempt_id: int, payload: RunCodePayload, user: User = Depends
         question = db.session.get(AssessmentQuestion, payload.question_id)
         if question is None or question.assessment_id != attempt.assessment_id:
             raise ApiError("Question not found.", 404, "not_found")
+        if attempt.assigned_question_ids and question.id not in attempt.assigned_question_ids:
+            raise ApiError("Question is not assigned to this attempt.", 403, "invalid_question")
         return ok(run_sample_cases(language, code, question, fall_back_to_fields=True))
     result = run_code(language, code, stdin=stdin, timeout_seconds=5.0, clip=True)
     result["mode"] = "custom"
@@ -1023,6 +1039,8 @@ def submit_code(attempt_id: int, payload: SubmitCodePayload, user: User = Depend
     question = db.session.get(AssessmentQuestion, payload.question_id)
     if question is None or question.assessment_id != attempt.assessment_id:
         raise ApiError("Question does not belong to this assessment.", 400, "invalid_question")
+    if attempt.assigned_question_ids and question.id not in attempt.assigned_question_ids:
+        raise ApiError("Question is not assigned to this attempt.", 403, "invalid_question")
     if question.question_type != "coding":
         raise ApiError("This question does not accept code.", 400, "not_coding")
 
@@ -1128,12 +1146,14 @@ def elite_tasks(user: User = Depends(require_roles("student"))):
     b_date = business_date()
     today_evidences = {
         e.task_id: e
-        for e in TaskEvidence.query.filter_by(student_id=user.id, submission_date=b_date).all()
+        for e in TaskEvidence.query.filter_by(student_id=user.id, submission_date=b_date)
+        .order_by(TaskEvidence.submitted_at.asc(), TaskEvidence.id.asc())
+        .all()
     }
     all_evidences = {
         e.task_id: e
         for e in TaskEvidence.query.filter_by(student_id=user.id)
-        .order_by(TaskEvidence.submitted_at.desc())
+        .order_by(TaskEvidence.submitted_at.asc(), TaskEvidence.id.asc())
         .all()
     }
 
@@ -1142,9 +1162,12 @@ def elite_tasks(user: User = Depends(require_roles("student"))):
         today_ev = today_evidences.get(t.id)
         latest_ev = all_evidences.get(t.id)
         is_available = _task_available(t, domain_ids)
+        blocked_today = today_ev is not None and today_ev.status in ("pending", "approved")
 
-        if today_ev:
+        if today_ev and today_ev.status == "approved":
             state = "completed"
+        elif today_ev and today_ev.status == "pending":
+            state = "pending"
         elif is_available:
             state = "available"
         else:
@@ -1165,8 +1188,8 @@ def elite_tasks(user: User = Depends(require_roles("student"))):
                 "due_date": iso(t.due_date),
                 "publish_at": iso(t.publish_at),
                 "state": state,
-                "submitted_today": today_ev is not None,
-                "can_submit": today_ev is None and is_available,
+                "submitted_today": blocked_today,
+                "can_submit": is_available and not blocked_today,
                 "submission": evidence_public(today_ev or latest_ev) if (today_ev or latest_ev) else None,
             }
         )

@@ -1,6 +1,7 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { CalendarClock, Pencil, Plus, Target } from "lucide-react";
 import { api } from "../../lib/api";
+import { useAuth } from "../../lib/auth";
 import { useApi } from "../../lib/hooks";
 import { formatDateTime, fromIstInput, humanize, toIstInput } from "../../lib/format";
 import { Badge, Card, EmptyState, ErrorState, Field, Modal, PageHeader, Pagination, PageLoader, Spinner, StatusBadge } from "../../components/ui";
@@ -60,7 +61,8 @@ export default function AdminTasks() {
                     <th>Task</th>
                     <th>Domain</th>
                     <th>Category</th>
-                    <th>Points</th>
+                    <th>Elite Points</th>
+                    <th>Created</th>
                     <th>Due</th>
                     <th>Submissions</th>
                     <th>Status</th>
@@ -77,6 +79,9 @@ export default function AdminTasks() {
                       <td className="text-slate-700">{t.domain || "All domains"}</td>
                       <td><Badge tone="blue">{humanize(t.category)}</Badge></td>
                       <td className="font-semibold text-slate-700">{t.potential_points}</td>
+                      <td className="whitespace-nowrap text-xs text-slate-500">
+                        {t.created_at ? formatDateTime(t.created_at) : "—"}
+                      </td>
                       <td className="whitespace-nowrap text-xs text-slate-500">
                         {t.due_date ? <span className="inline-flex items-center gap-1"><CalendarClock className="h-3.5 w-3.5" /> {formatDateTime(t.due_date)}</span> : "—"}
                       </td>
@@ -100,7 +105,7 @@ export default function AdminTasks() {
       {formOpen && (
         <TaskForm
           onClose={() => setFormOpen(false)}
-          onSaved={() => { setFormOpen(false); push("Task created.", "success"); reload(); }}
+          onSaved={() => { setFormOpen(false); setPage(1); push("Task created.", "success"); reload(); }}
         />
       )}
       {editTask && (
@@ -116,7 +121,9 @@ export default function AdminTasks() {
 
 function TaskForm({ task, onClose, onSaved }: { task?: any; onClose: () => void; onSaved: () => void }) {
   const editing = !!task;
-  const { data: domains } = useApi<any[]>("/domains");
+  const { user } = useAuth();
+  const isCoordinator = user?.role === "coordinator";
+  const { data: domains } = useApi<any[]>(isCoordinator ? "/coordinator/domains" : "/domains");
   const { push } = useToast();
   const [form, setForm] = useState<any>({
     title: task?.title || "",
@@ -131,6 +138,12 @@ function TaskForm({ task, onClose, onSaved }: { task?: any; onClose: () => void;
     publish_at: toIstInput(task?.publish_at),
   });
   const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    if (!editing && isCoordinator && domains?.length && form.domain_id === "") {
+      setForm((prev: any) => ({ ...prev, domain_id: String(domains[0].id) }));
+    }
+  }, [editing, isCoordinator, domains]);
 
   function set(key: string, value: any) {
     setForm((prev: any) => ({ ...prev, [key]: value }));
@@ -151,7 +164,7 @@ function TaskForm({ task, onClose, onSaved }: { task?: any; onClose: () => void;
         instructions: form.instructions || null,
         domain_id: form.domain_id === "" ? null : Number(form.domain_id),
         category: form.category || "general",
-        potential_points: Number(form.potential_points) || 0,
+        potential_points: Math.max(0, Math.floor(Number(form.potential_points) || 0)),
         allowed_evidence_formats: form.allowed_evidence_formats,
         status: form.status,
         due_date: fromIstInput(form.due_date),
@@ -194,12 +207,14 @@ function TaskForm({ task, onClose, onSaved }: { task?: any; onClose: () => void;
         </div>
         <Field label="Domain">
           <select className="input" value={form.domain_id} onChange={(e) => set("domain_id", e.target.value)}>
-            <option value="">All domains</option>
+            {!isCoordinator && <option value="">All domains</option>}
             {(domains || []).map((d) => <option key={d.id} value={d.id}>{d.name}</option>)}
           </select>
         </Field>
         <Field label="Category"><input className="input" value={form.category} onChange={(e) => set("category", e.target.value)} placeholder="e.g. coding, quiz" /></Field>
-        <Field label="Potential points"><input type="number" className="input" value={form.potential_points} onChange={(e) => set("potential_points", e.target.value)} /></Field>
+        <Field label="Elite Points" hint="Fixed Elite points awarded to every approved student.">
+          <input type="number" min={0} step={1} className="input" value={form.potential_points} onChange={(e) => set("potential_points", e.target.value)} />
+        </Field>
         <Field label="Status">
           <select className="input" value={form.status} onChange={(e) => set("status", e.target.value)}>
             {STATUSES.map((s) => <option key={s} value={s}>{humanize(s)}</option>)}

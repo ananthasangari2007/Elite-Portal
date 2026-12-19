@@ -60,7 +60,16 @@ def _can_read_key(user: Optional[User], key: str) -> bool:
         return True
     if not user:
         return False
-    if user.role in ("admin", "faculty", "coordinator"):
+    if user.role == "admin":
+        return True
+    if user.role in ("faculty", "coordinator"):
+        if key.startswith("evidence/"):
+            row = TaskEvidence.query.filter_by(file_key=key).first()
+            if row is None:
+                return False
+            from app.services.portal import scoped_student_ids
+            scoped = scoped_student_ids(user)
+            return scoped is None or row.student_id in scoped
         return True
     if key.startswith("materials/"):
         mat = LearningMaterial.query.filter_by(file_key=key).first()

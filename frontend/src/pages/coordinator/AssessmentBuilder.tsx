@@ -1,5 +1,5 @@
 import { useState, useEffect } from "react";
-import { Calendar, Clock, Code2, Globe, Lock, Plus, Sparkles, Trash2, Trophy, UploadCloud } from "lucide-react";
+import { AlertCircle, Calendar, CheckCircle2, Clock, Code2, Download, FileSpreadsheet, Globe, Lock, Plus, Sparkles, Trash2, Trophy, UploadCloud } from "lucide-react";
 import { api } from "../../lib/api";
 import { useApi } from "../../lib/hooks";
 import { Card, EmptyState, Field, Modal, PageHeader, PageLoader, StatusBadge } from "../../components/ui";
@@ -29,6 +29,26 @@ export const ALL_COMPILER_LANGUAGES = [
   { id: "racket", label: "Racket" },
   { id: "web", label: "HTML / CSS / JS (Web Sandbox)" },
 ];
+
+type ExcelUploadState = {
+  loading: boolean;
+  error: string | null;
+  fileName: string | null;
+  uploadedCount: number;
+  validCount: number;
+  invalidCount: number;
+  errors: { row: number; message: string }[];
+};
+
+const EMPTY_UPLOAD_STATE: ExcelUploadState = {
+  loading: false,
+  error: null,
+  fileName: null,
+  uploadedCount: 0,
+  validCount: 0,
+  invalidCount: 0,
+  errors: [],
+};
 
 export default function AssessmentBuilder() {
   const { push } = useToast();
@@ -61,9 +81,13 @@ export default function AssessmentBuilder() {
     pass_mark: "",
     required_level_ids: [] as number[],
     allowed_languages: ALL_COMPILER_LANGUAGES.map((l) => l.id),
+    coding_per_student: "",
+    mcq_per_student: "",
   });
   const [questions, setQuestions] = useState<any[]>([]);
   const [days, setDays] = useState<any[]>([]);
+  const [codingUpload, setCodingUpload] = useState<ExcelUploadState>(EMPTY_UPLOAD_STATE);
+  const [mcqUpload, setMcqUpload] = useState<ExcelUploadState>(EMPTY_UPLOAD_STATE);
 
   useEffect(() => {
     if (domains?.length && !domainId) setDomainId(String(domains[0].id));
@@ -115,10 +139,11 @@ export default function AssessmentBuilder() {
 
   function generateBatchQuestions() {
     const count = Math.max(1, Math.min(batchCount, 50));
+    const defaultType = form.assessment_type === "coding" ? "coding" : "mcq";
     const newQs: any[] = [];
     for (let i = 1; i <= count; i++) {
       newQs.push({
-        question_type: form.assessment_type === "coding" ? "coding" : "mcq",
+        question_type: defaultType,
         question_text: `Question ${questions.length + i}`,
         marks: 1,
         explanation: "",
@@ -164,9 +189,99 @@ export default function AssessmentBuilder() {
     setQuestions(q);
   }
 
+  async function handleDownloadTemplate(kind: "coding" | "mcq") {
+    try {
+      await api.download(
+        `/coordinator/assessments/templates/${kind}`,
+        `${kind}_questions_template.xlsx`
+      );
+    } catch (e: any) {
+      push(e.message || `Failed to download ${kind} template.`, "error");
+    }
+  }
+
+  async function handleExcelUpload(kind: "coding" | "mcq", file: File | null) {
+    if (!file) return;
+    const setUpload = kind === "coding" ? setCodingUpload : setMcqUpload;
+    const sourceTag = kind === "coding" ? "coding_excel" : "mcq_excel";
+    setUpload({ ...EMPTY_UPLOAD_STATE, loading: true, fileName: file.name });
+
+    try {
+      const formData = new FormData();
+      formData.append("file", file);
+      const res = await api.upload<{
+        uploaded_count: number;
+        valid_count: number;
+        invalid_count: number;
+        errors: { row: number; message: string }[];
+        questions: any[];
+      }>(`/coordinator/assessments/upload-${kind}`, formData);
+
+      setUpload({
+        loading: false,
+        error: null,
+        fileName: file.name,
+        uploadedCount: res.uploaded_count || 0,
+        validCount: res.valid_count || 0,
+        invalidCount: res.invalid_count || 0,
+        errors: res.errors || [],
+      });
+
+      const tagged = (res.questions || []).map((q) => ({ ...q, _source: sourceTag }));
+      setQuestions((prev) => [...prev.filter((q) => q._source !== sourceTag), ...tagged]);
+
+      if (res.valid_count > 0) {
+        push(
+          `Loaded ${res.valid_count} valid ${kind === "coding" ? "coding" : "MCQ"} question(s) from ${file.name}.`,
+          res.invalid_count > 0 ? "info" : "success"
+        );
+      } else {
+        push(`No valid ${kind === "coding" ? "coding" : "MCQ"} questions found in ${file.name}.`, "error");
+      }
+    } catch (e: any) {
+      setUpload({
+        ...EMPTY_UPLOAD_STATE,
+        loading: false,
+        fileName: file.name,
+        error: e.message || "Failed to process Excel file.",
+      });
+      push(e.message || "Failed to process Excel file.", "error");
+    }
+  }
+
+  const codingPoolCount = questions.filter((q) => q.question_type === "coding").length;
+  const mcqPoolCount = questions.filter((q) => q.question_type === "mcq").length;
+
+  function validatePerStudent(raw: string, poolCount: number, label: string): string | null {
+    const trimmed = raw.trim();
+    if (!trimmed) return null;
+    if (!/^\d+$/.test(trimmed)) return `${label} per student must be a positive integer.`;
+    const num = Number(trimmed);
+    if (!Number.isInteger(num) || num < 1) return `${label} per student must be at least 1.`;
+    if (poolCount === 0) return `Upload or add ${label.toLowerCase()} before setting a per-student count.`;
+    if (num > poolCount) return `Cannot exceed available ${label.toLowerCase()} (${poolCount}).`;
+    return null;
+  }
+
+  const showCodingCfg = form.assessment_type === "coding" || form.assessment_type === "mixed";
+  const showMcqCfg = form.assessment_type === "mcq" || form.assessment_type === "mixed";
+  const codingPerError = showCodingCfg ? validatePerStudent(form.coding_per_student, codingPoolCount, "Coding questions") : null;
+  const mcqPerError = showMcqCfg ? validatePerStudent(form.mcq_per_student, mcqPoolCount, "MCQs") : null;
+  const hasPerStudentError = Boolean(codingPerError || mcqPerError);
+
   async function saveAssessment() {
+    if (codingPerError || mcqPerError) {
+      push(codingPerError || mcqPerError || "Fix per-student question counts.", "error");
+      return;
+    }
     try {
       const actualType = form.mode === "betting" ? "betting" : form.assessment_type;
+      const showCodingCfg = actualType === "coding" || actualType === "mixed";
+      const showMcqCfg = actualType === "mcq" || actualType === "mixed";
+      const codingPer = showCodingCfg && form.coding_per_student ? Number(form.coding_per_student) : null;
+      const mcqPer = showMcqCfg && form.mcq_per_student ? Number(form.mcq_per_student) : null;
+      const isDynamic = Boolean((codingPer && codingPer > 0) || (mcqPer && mcqPer > 0));
+
       const payload = {
         title: form.title,
         assessment_type: actualType,
@@ -175,7 +290,7 @@ export default function AssessmentBuilder() {
         learning_day_id: form.learning_day_id ? Number(form.learning_day_id) : null,
         grading_mode: form.grading_mode,
         attendance_points: Number(form.attendance_points || 0),
-        allowed_languages: form.assessment_type === "coding" ? form.allowed_languages : [],
+        allowed_languages: showCodingCfg ? form.allowed_languages : [],
         time_limit_minutes: form.time_limit_minutes ? Number(form.time_limit_minutes) : null,
         max_attempts: Number(form.max_attempts),
         total_marks: form.total_marks ? Number(form.total_marks) : undefined,
@@ -189,9 +304,13 @@ export default function AssessmentBuilder() {
         status: form.mode === "scheduled" && form.scheduled_start ? "scheduled" : "published",
         scheduled_start: fromIstInput(form.scheduled_start),
         scheduled_end: fromIstInput(form.scheduled_end),
+        is_dynamic: isDynamic,
+        dynamic_config: isDynamic ? { coding_per_student: codingPer, mcq_per_student: mcqPer } : undefined,
         questions: questions.map((q) => ({
           question_type: q.question_type,
+          title: q.title,
           question_text: q.question_text,
+          difficulty: q.difficulty,
           marks: Number(q.marks || 0),
           explanation: q.explanation,
           options: q.question_type === "mcq" ? q.options : undefined,
@@ -222,8 +341,12 @@ export default function AssessmentBuilder() {
         pass_mark: "",
         required_level_ids: [],
         allowed_languages: ALL_COMPILER_LANGUAGES.map((l) => l.id),
+        coding_per_student: "",
+        mcq_per_student: "",
       });
       setQuestions([]);
+      setCodingUpload(EMPTY_UPLOAD_STATE);
+      setMcqUpload(EMPTY_UPLOAD_STATE);
       loadAssessments();
       push("Assessment created and published successfully.", "success");
     } catch (e: any) {
@@ -370,7 +493,11 @@ export default function AssessmentBuilder() {
             <button className="btn-secondary" onClick={() => setShowModal(false)}>
               Cancel
             </button>
-            <button className="btn-primary" onClick={saveAssessment} disabled={!form.title.trim()}>
+            <button
+              className="btn-primary"
+              onClick={saveAssessment}
+              disabled={!form.title.trim() || hasPerStudentError}
+            >
               Save & Release Assessment
             </button>
           </>
@@ -449,6 +576,7 @@ export default function AssessmentBuilder() {
               >
                 <option value="mcq">Multiple Choice Questions (MCQ)</option>
                 <option value="coding">Coding Problem (Code Runner)</option>
+                <option value="mixed">Combined (Coding + MCQ)</option>
                 <option value="betting">Betting Assessment</option>
               </select>
             </Field>
@@ -558,8 +686,8 @@ export default function AssessmentBuilder() {
             </div>
           )}
 
-          {/* Allowed Compilers Selection (When Coding Assessment is Selected) */}
-          {form.assessment_type === "coding" && (
+          {/* Allowed Compilers Selection (When Coding or Combined Assessment is Selected) */}
+          {(form.assessment_type === "coding" || form.assessment_type === "mixed") && (
             <div className="rounded-xl border border-brand-200 bg-brand-50/40 p-4 space-y-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div>
@@ -677,6 +805,219 @@ export default function AssessmentBuilder() {
             />
           </Field>
 
+          {/* Dynamic Coding & MCQ Excel Configuration Sections */}
+          {(form.assessment_type === "coding" || form.assessment_type === "mixed") && (
+            <div className="rounded-xl border border-slate-200 bg-white p-4 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <Code2 className="h-4 w-4 text-brand-600" />
+                  <div>
+                    <p className="text-xs font-bold uppercase tracking-wider text-slate-700">
+                      Coding Question Configuration
+                    </p>
+                    <p className="text-[11px] text-slate-500">
+                      Upload a coding question pool via Excel or configure per-student allocation.
+                    </p>
+                  </div>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    className="btn-secondary !py-1.5 !px-3 text-xs"
+                    onClick={() => handleDownloadTemplate("coding")}
+                  >
+                    <Download className="h-3.5 w-3.5" /> Download Coding Excel Template
+                  </button>
+                  <label className="btn-primary !py-1.5 !px-3 text-xs cursor-pointer">
+                    <UploadCloud className="h-3.5 w-3.5" />
+                    {codingUpload.loading ? "Validating..." : "Upload Coding Excel File"}
+                    <input
+                      type="file"
+                      accept=".xlsx,.xlsm"
+                      className="hidden"
+                      disabled={codingUpload.loading}
+                      onChange={(e) => {
+                        const file = e.target.files?.[0] || null;
+                        e.target.value = "";
+                        handleExcelUpload("coding", file);
+                      }}
+                    />
+                  </label>
+                </div>
+              </div>
+
+              <div className="grid gap-3 sm:grid-cols-2 md:grid-cols-4 pt-1">
+                <div className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2">
+                  <p className="text-[11px] text-slate-500">Uploaded Questions</p>
+                  <p className="text-base font-bold text-slate-800">{codingUpload.uploadedCount}</p>
+                </div>
+                <div className="rounded-lg border border-emerald-200 bg-emerald-50/70 px-3 py-2">
+                  <p className="text-[11px] text-emerald-700">Valid Questions</p>
+                  <p className="text-base font-bold text-emerald-800">{codingUpload.validCount}</p>
+                </div>
+                <div className="rounded-lg border border-rose-200 bg-rose-50/70 px-3 py-2">
+                  <p className="text-[11px] text-rose-700">Invalid Questions</p>
+                  <p className="text-base font-bold text-rose-800">{codingUpload.invalidCount}</p>
+                </div>
+                <Field label="Questions Per Student">
+                  <input
+                    type="number"
+                    min="1"
+                    step="1"
+                    className={`input !py-1.5 text-xs ${codingPerError ? "border-rose-400 focus:border-rose-500" : ""}`}
+                    placeholder={codingPoolCount > 0 ? `All (${codingPoolCount})` : "All"}
+                    value={form.coding_per_student}
+                    onChange={(e) => setForm({ ...form, coding_per_student: e.target.value })}
+                  />
+                </Field>
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                <span className="font-medium text-slate-700">
+                  Coding: <strong>{codingPoolCount}</strong> available →{" "}
+                  <strong>
+                    {form.coding_per_student.trim() ? form.coding_per_student.trim() : codingPoolCount}
+                  </strong>{" "}
+                  per student.
+                </span>
+                {codingPerError && <span className="text-rose-600 font-medium">{codingPerError}</span>}
+              </div>
+
+              {codingUpload.fileName && !codingUpload.loading && !codingUpload.error && (
+                <div className="flex items-center gap-2 text-xs text-emerald-700 bg-emerald-50 border border-emerald-200 rounded-lg px-3 py-2">
+                  <CheckCircle2 className="h-4 w-4 shrink-0" />
+                  <span>
+                    Processed <strong>{codingUpload.fileName}</strong>: {codingUpload.validCount} valid coding question(s) added to pool.
+                  </span>
+                </div>
+              )}
+
+              {codingUpload.error && (
+                <div className="flex items-center gap-2 text-xs text-rose-700 bg-rose-50 border border-rose-200 rounded-lg px-3 py-2">
+                  <AlertCircle className="h-4 w-4 shrink-0" />
+                  <span>{codingUpload.error}</span>
+                </div>
+              )}
+
+              {codingUpload.errors.length > 0 && (
+                <div className="rounded-lg border border-amber-200 bg-amber-50 p-3 space-y-1 max-h-36 overflow-y-auto">
+                  <p className="text-xs font-semibold text-amber-900">Row Validation Errors ({codingUpload.errors.length})</p>
+                  {codingUpload.errors.map((err, idx) => (
+                    <p key={idx} className="text-xs text-amber-800">
+                      Row {err.row}: {err.message}
+                    </p>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+
+          {(form.assessment_type === "mcq" || form.assessment_type === "mixed") && (
+            <div className="rounded-xl border border-slate-200 bg-white p-4 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <FileSpreadsheet className="h-4 w-4 text-brand-600" />
+                  <div>
+                    <p className="text-xs font-bold uppercase tracking-wider text-slate-700">
+                      MCQ Question Configuration
+                    </p>
+                    <p className="text-[11px] text-slate-500">
+                      Upload an MCQ pool via Excel or configure per-student MCQ allocation.
+                    </p>
+                  </div>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    className="btn-secondary !py-1.5 !px-3 text-xs"
+                    onClick={() => handleDownloadTemplate("mcq")}
+                  >
+                    <Download className="h-3.5 w-3.5" /> Download MCQ Excel Template
+                  </button>
+                  <label className="btn-primary !py-1.5 !px-3 text-xs cursor-pointer">
+                    <UploadCloud className="h-3.5 w-3.5" />
+                    {mcqUpload.loading ? "Validating..." : "Upload MCQ Excel File"}
+                    <input
+                      type="file"
+                      accept=".xlsx,.xlsm"
+                      className="hidden"
+                      disabled={mcqUpload.loading}
+                      onChange={(e) => {
+                        const file = e.target.files?.[0] || null;
+                        e.target.value = "";
+                        handleExcelUpload("mcq", file);
+                      }}
+                    />
+                  </label>
+                </div>
+              </div>
+
+              <div className="grid gap-3 sm:grid-cols-2 md:grid-cols-4 pt-1">
+                <div className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2">
+                  <p className="text-[11px] text-slate-500">Uploaded MCQs</p>
+                  <p className="text-base font-bold text-slate-800">{mcqUpload.uploadedCount}</p>
+                </div>
+                <div className="rounded-lg border border-emerald-200 bg-emerald-50/70 px-3 py-2">
+                  <p className="text-[11px] text-emerald-700">Valid MCQs</p>
+                  <p className="text-base font-bold text-emerald-800">{mcqUpload.validCount}</p>
+                </div>
+                <div className="rounded-lg border border-rose-200 bg-rose-50/70 px-3 py-2">
+                  <p className="text-[11px] text-rose-700">Invalid MCQs</p>
+                  <p className="text-base font-bold text-rose-800">{mcqUpload.invalidCount}</p>
+                </div>
+                <Field label="MCQs Per Student">
+                  <input
+                    type="number"
+                    min="1"
+                    step="1"
+                    className={`input !py-1.5 text-xs ${mcqPerError ? "border-rose-400 focus:border-rose-500" : ""}`}
+                    placeholder={mcqPoolCount > 0 ? `All (${mcqPoolCount})` : "All"}
+                    value={form.mcq_per_student}
+                    onChange={(e) => setForm({ ...form, mcq_per_student: e.target.value })}
+                  />
+                </Field>
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                <span className="font-medium text-slate-700">
+                  MCQ: <strong>{mcqPoolCount}</strong> available →{" "}
+                  <strong>
+                    {form.mcq_per_student.trim() ? form.mcq_per_student.trim() : mcqPoolCount}
+                  </strong>{" "}
+                  per student.
+                </span>
+                {mcqPerError && <span className="text-rose-600 font-medium">{mcqPerError}</span>}
+              </div>
+
+              {mcqUpload.fileName && !mcqUpload.loading && !mcqUpload.error && (
+                <div className="flex items-center gap-2 text-xs text-emerald-700 bg-emerald-50 border border-emerald-200 rounded-lg px-3 py-2">
+                  <CheckCircle2 className="h-4 w-4 shrink-0" />
+                  <span>
+                    Processed <strong>{mcqUpload.fileName}</strong>: {mcqUpload.validCount} valid MCQ(s) added to pool.
+                  </span>
+                </div>
+              )}
+
+              {mcqUpload.error && (
+                <div className="flex items-center gap-2 text-xs text-rose-700 bg-rose-50 border border-rose-200 rounded-lg px-3 py-2">
+                  <AlertCircle className="h-4 w-4 shrink-0" />
+                  <span>{mcqUpload.error}</span>
+                </div>
+              )}
+
+              {mcqUpload.errors.length > 0 && (
+                <div className="rounded-lg border border-amber-200 bg-amber-50 p-3 space-y-1 max-h-36 overflow-y-auto">
+                  <p className="text-xs font-semibold text-amber-900">Row Validation Errors ({mcqUpload.errors.length})</p>
+                  {mcqUpload.errors.map((err, idx) => (
+                    <p key={idx} className="text-xs text-amber-800">
+                      Row {err.row}: {err.message}
+                    </p>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+
           {/* Question Generator & Palette */}
           <div className="pt-2 border-t border-slate-200">
             <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
@@ -707,7 +1048,7 @@ export default function AssessmentBuilder() {
                 <button
                   type="button"
                   className="btn-secondary !py-1 !px-2 text-xs"
-                  onClick={() => addQuestion(form.assessment_type)}
+                  onClick={() => addQuestion(form.assessment_type === "coding" ? "coding" : "mcq")}
                 >
                   <Plus className="h-3.5 w-3.5" /> 1 Question
                 </button>

@@ -300,6 +300,14 @@ export default function App() {
             }
           />
           <Route
+            path="/coordinator/tasks"
+            element={
+              <ProtectedRoute roles={["coordinator", "admin"]}>
+                <AdminTasks />
+              </ProtectedRoute>
+            }
+          />
+          <Route
             path="/coordinator/submissions"
             element={
               <ProtectedRoute roles={["coordinator", "faculty", "admin"]}>

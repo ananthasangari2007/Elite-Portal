@@ -559,23 +559,34 @@ def current_streak(student_id: int) -> int:
     return _streak_summary(student_id)["current_streak"]
 
 
-# ── Daily task submission (one per student per task per business day) ──────────────
+# ── Daily task submission (one active per student per task per business day) ───────
 def today_submission(student_id: int, task_id: int | None = None) -> TaskEvidence | None:
     q = TaskEvidence.query.filter_by(
         student_id=student_id, submission_date=business_date()
     )
     if task_id is not None:
         q = q.filter_by(task_id=task_id)
-    return q.first()
+    return q.order_by(TaskEvidence.submitted_at.desc(), TaskEvidence.id.desc()).first()
 
 
 def can_submit_daily_task(student_id: int, task_id: int | None = None) -> tuple[bool, str | None]:
-    existing = today_submission(student_id, task_id=task_id)
-    if existing is None:
+    if task_id is None:
+        raise ValueError("task_id is required for per-task daily submission validation.")
+    active = (
+        TaskEvidence.query.filter(
+            TaskEvidence.student_id == student_id,
+            TaskEvidence.task_id == task_id,
+            TaskEvidence.submission_date == business_date(),
+            TaskEvidence.status.in_(["pending", "approved"]),
+        )
+        .order_by(TaskEvidence.submitted_at.desc(), TaskEvidence.id.desc())
+        .first()
+    )
+    if active is None:
         return True, None
-    if existing.status == "rejected":
-        return False, "Your submission for this task today was rejected. One submission is allowed per day for each assigned task."
-    return False, "You have already submitted this Elite Task today. One submission per assigned task is allowed each day."
+    if active.status == "approved":
+        return False, "You have already completed this Elite Task today. It will reopen tomorrow (Asia/Kolkata)."
+    return False, "A pending submission already exists for this Elite Task today. Please wait for faculty review."
 
 
 def submit_daily_task(*, task: EliteTask, student_id: int, evidence: dict) -> TaskEvidence:
