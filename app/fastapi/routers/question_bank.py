@@ -30,6 +30,8 @@ from app.services.question_allocation import (
     get_student_allocations,
 )
 from app.services.question_bank import (
+    allowed_category_for_domain,
+    assert_domain_category,
     asset_public,
     bank_public,
     bank_question_admin,
@@ -221,8 +223,17 @@ def list_question_banks(
     if domain_id is not None:
         if not can_manage_domain(user, domain_id):
             raise ApiError("You do not manage this domain.", 403, "forbidden")
-        query = query.filter(AssessmentQuestionBank.domain_id == domain_id)
-    if category:
+        dom = db.session.get(Domain, domain_id)
+        if dom is None:
+            raise ApiError("Domain not found.", 404, "not_found")
+        expected_cat = allowed_category_for_domain(dom)
+        if category:
+            assert_domain_category(dom, category)
+        query = query.filter(
+            AssessmentQuestionBank.domain_id == domain_id,
+            AssessmentQuestionBank.category == expected_cat,
+        )
+    elif category:
         cat = category.strip().lower()
         if cat not in {"coding", "fullstack"}:
             raise ApiError("Category must be coding or fullstack.", 400, "invalid_category")
@@ -248,9 +259,7 @@ def create_question_bank(
     name = (payload.name or "").strip()
     if len(name) < 3:
         raise ApiError("Question bank name must be at least 3 characters.", 400, "invalid_name")
-    category = (payload.category or "").strip().lower()
-    if category not in {"coding", "fullstack"}:
-        raise ApiError("Category must be coding or fullstack.", 400, "invalid_category")
+    category = assert_domain_category(domain, payload.category)
 
     bank = AssessmentQuestionBank(
         domain_id=domain.id,
@@ -319,6 +328,7 @@ async def import_coding_preview(
             400,
             "bulk_upload_not_allowed",
         )
+    assert_domain_category(bank.domain, "coding")
     content = await file.read()
     preview = parse_and_validate_coding_excel(content, file.filename or "", bank.id)
     return ok(preview)
@@ -337,6 +347,7 @@ def import_coding_confirm(
             400,
             "bulk_upload_not_allowed",
         )
+    assert_domain_category(bank.domain, "coding")
     result = confirm_coding_import(
         bank=bank,
         rows=payload.rows,
@@ -362,6 +373,7 @@ def create_bank_question(
     user: User = Depends(require_roles("coordinator", "admin")),
 ):
     bank = _bank_or_404(user, bank_id)
+    assert_domain_category(bank.domain, bank.category)
     q = create_manual_bank_question(bank, data, actor_id=user.id)
     audit(user.id, "qbank.question_create", target_type="BankQuestion", target_id=q.id, description=q.title)
     db.session.commit()

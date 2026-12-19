@@ -393,3 +393,70 @@ def test_dynamic_allocation_100_students_30_questions_balanced_and_persistent(cl
         assert "input" not in r
         assert "expected" not in r
         assert "actual" not in r
+
+
+def test_strict_domain_category_separation(client):
+    seed_domains()
+    admin = make_user("adminsep@elite.edu", "admin", name="Admin Sep")
+    login(client, "adminsep@elite.edu", "admin")
+
+    # Coding-only domains: AIML, DSA, EMBEDDED
+    for code in ("AIML", "DSA", "EMBEDDED"):
+        d = domain(code)
+        # Full-Stack bank creation MUST be rejected
+        bad_create = client.post(
+            "/api/v1/coordinator/question-banks",
+            json={"domain_id": d.id, "name": f"Bad FS {code}", "category": "fullstack"},
+        )
+        assert bad_create.status_code == 400, f"{code} unexpectedly allowed fullstack bank"
+        assert bad_create.json()["error"]["code"] == "domain_category_mismatch"
+
+        # Querying fullstack banks under coding domain MUST be rejected
+        bad_list = client.get(f"/api/v1/coordinator/question-banks?domain_id={d.id}&category=fullstack")
+        assert bad_list.status_code == 400
+        assert bad_list.json()["error"]["code"] == "domain_category_mismatch"
+
+        # Coding bank creation MUST succeed
+        ok_create = client.post(
+            "/api/v1/coordinator/question-banks",
+            json={"domain_id": d.id, "name": f"{code} Coding Pool", "category": "coding"},
+        )
+        assert ok_create.status_code == 201, ok_create.text
+        assert ok_create.json()["data"]["category"] == "coding"
+
+    # Full-Stack-only domain: FULLSTACK
+    fs = domain("FULLSTACK")
+    bad_fs = client.post(
+        "/api/v1/coordinator/question-banks",
+        json={"domain_id": fs.id, "name": "Bad Coding FS", "category": "coding"},
+    )
+    assert bad_fs.status_code == 400
+    assert bad_fs.json()["error"]["code"] == "domain_category_mismatch"
+
+    bad_fs_list = client.get(f"/api/v1/coordinator/question-banks?domain_id={fs.id}&category=coding")
+    assert bad_fs_list.status_code == 400
+    assert bad_fs_list.json()["error"]["code"] == "domain_category_mismatch"
+
+    ok_fs = client.post(
+        "/api/v1/coordinator/question-banks",
+        json={"domain_id": fs.id, "name": "Fullstack UI Pool", "category": "fullstack"},
+    )
+    assert ok_fs.status_code == 201, ok_fs.text
+    fs_bank_id = ok_fs.json()["data"]["id"]
+
+    # Attempting to allocate a FULLSTACK bank inside DSA must be blocked
+    dsa = domain("DSA")
+    bad_alloc = client.post(
+        "/api/v1/coordinator/assessments",
+        json={
+            "domain_id": dsa.id,
+            "title": "Cross Domain FS",
+            "assessment_type": "fullstack",
+            "allocation_mode": "dynamic",
+            "question_bank_id": fs_bank_id,
+            "questions_per_student": 1,
+        },
+    )
+    assert bad_alloc.status_code == 400
+    assert bad_alloc.json()["error"]["code"] in {"bank_domain_mismatch", "domain_category_mismatch"}
+

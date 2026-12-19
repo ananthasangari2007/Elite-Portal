@@ -199,6 +199,33 @@ export default function AssessmentBuilder() {
     setQuestions(q);
   }
 
+  const currentDomainObj = domains?.find((d) => String(d.id) === domainId) || null;
+  const isFullstackDomainSelected = (() => {
+    if (!currentDomainObj) return false;
+    const code = String(currentDomainObj.code || "").toUpperCase().replace(/[\s_-]+/g, "");
+    const name = String(currentDomainObj.name || "").toLowerCase().replace(/[\s_-]+/g, "");
+    return ["FULLSTACK", "FS", "FSD"].includes(code) || ["fullstackdevelopment", "fullstack"].includes(name);
+  })();
+
+  useEffect(() => {
+    if (!currentDomainObj) return;
+    if (isFullstackDomainSelected && form.assessment_type === "coding") {
+      setForm((prev) => ({
+        ...prev,
+        assessment_type: "fullstack",
+        allocation_mode: "dynamic",
+        grading_mode: "manual",
+        question_bank_id: "",
+      }));
+    } else if (!isFullstackDomainSelected && form.assessment_type === "fullstack") {
+      setForm((prev) => ({
+        ...prev,
+        assessment_type: "coding",
+        question_bank_id: "",
+      }));
+    }
+  }, [domainId, isFullstackDomainSelected]);
+
   const matchingBanks = banks.filter((b) => b.category === form.assessment_type);
   const selectedBankObj = matchingBanks.find((b) => String(b.id) === form.question_bank_id);
   const qpsNumber = Number(form.questions_per_student);
@@ -557,8 +584,12 @@ export default function AssessmentBuilder() {
                 disabled={form.mode === "betting"}
               >
                 <option value="mcq">Multiple Choice Questions (MCQ)</option>
-                <option value="coding">Coding Problem (Code Runner)</option>
-                <option value="fullstack">Full-Stack Assessment (HTML/CSS/JS + Reference Image)</option>
+                {!isFullstackDomainSelected && (
+                  <option value="coding">Coding Problem (Code Runner)</option>
+                )}
+                {isFullstackDomainSelected && (
+                  <option value="fullstack">Full-Stack Assessment (HTML/CSS/JS + Reference Image)</option>
+                )}
                 <option value="betting">Betting Assessment</option>
               </select>
             </Field>

@@ -22,7 +22,7 @@ from sqlalchemy.exc import IntegrityError
 from app import db
 from app.fastapi.auth import ApiError
 from app.models.assessment import Assessment, AssessmentAttempt
-from app.models.domain import StudentDomainEnrollment
+from app.models.domain import Domain, StudentDomainEnrollment
 from app.models.question_bank import (
     AssessmentQuestionBank,
     BankQuestion,
@@ -30,6 +30,7 @@ from app.models.question_bank import (
 )
 from app.models.user import User
 from app.services.portal import iso, now_utc
+from app.services.question_bank import assert_domain_category
 
 logger = logging.getLogger("elite_portal.question_allocation")
 
@@ -74,6 +75,10 @@ def validate_dynamic_config(
         raise ApiError("Question bank must belong to the same domain as the assessment.", 400, "bank_domain_mismatch")
     if assessment_type not in {"coding", "fullstack"}:
         raise ApiError("Dynamic question banks currently support coding and fullstack assessments.", 400, "invalid_type")
+    target_domain = db.session.get(Domain, domain_id)
+    if target_domain is not None:
+        assert_domain_category(target_domain, assessment_type)
+        assert_domain_category(target_domain, bank.category)
     if bank.category != assessment_type:
         raise ApiError(
             f"Selected bank category ({bank.category}) does not match assessment type ({assessment_type}).",

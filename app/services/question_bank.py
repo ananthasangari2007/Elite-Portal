@@ -79,6 +79,40 @@ LANGUAGE_ALIASES = {
 }
 
 
+def is_fullstack_domain(domain) -> bool:
+    """Return True if the given Domain represents Full Stack Development."""
+    if domain is None:
+        return False
+    code = re.sub(r"[\s_-]+", "", str(getattr(domain, "code", "") or "").upper())
+    name = re.sub(r"[\s_-]+", "", str(getattr(domain, "name", "") or "").lower())
+    return code in {"FULLSTACK", "FS", "FSD"} or name in {"fullstackdevelopment", "fullstack"}
+
+
+def allowed_category_for_domain(domain) -> str:
+    """Enforce strict mapping: FULLSTACK -> 'fullstack'; all other domains -> 'coding'."""
+    return "fullstack" if is_fullstack_domain(domain) else "coding"
+
+
+def assert_domain_category(domain, category: str) -> str:
+    """Validate that a question bank/assessment category is permitted for the given domain."""
+    clean = (category or "").strip().lower()
+    if clean not in {"coding", "fullstack"}:
+        raise ApiError("Category must be coding or fullstack.", 400, "invalid_category")
+    expected = allowed_category_for_domain(domain)
+    if clean != expected:
+        dname = getattr(domain, "name", None) or getattr(domain, "code", "this domain")
+        raise ApiError(
+            (
+                f"Full-Stack Question Banks are only allowed under Full Stack Development (not {dname})."
+                if clean == "fullstack"
+                else f"Coding Question Banks are not allowed under {dname}. Use a Full-Stack Question Bank instead."
+            ),
+            400,
+            "domain_category_mismatch",
+        )
+    return clean
+
+
 def normalize_title(title: str) -> str:
     return re.sub(r"\s+", " ", (title or "").strip().lower())
 
