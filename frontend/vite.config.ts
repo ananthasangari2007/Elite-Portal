@@ -16,11 +16,14 @@ export default defineConfig({
     outDir: "dist",
     sourcemap: false,
     chunkSizeWarningLimit: 700,
-    rollupOptions: {
+    // Vite 8 (rolldown) dropped the object form of manualChunks.
+    rolldownOptions: {
       output: {
-        manualChunks: {
-          react: ["react", "react-dom", "react-router-dom"],
-          charts: ["recharts"],
+        codeSplitting: {
+          groups: [
+            { name: "react", test: /node_modules[\\/](react|react-dom|react-router|react-router-dom)[\\/]/ },
+            { name: "charts", test: /node_modules[\\/]recharts[\\/]/ },
+          ],
         },
       },
     },

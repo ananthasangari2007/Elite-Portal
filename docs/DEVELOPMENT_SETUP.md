@@ -8,7 +8,7 @@ This guide provides step-by-step instructions for running, testing, and developi
 ## 1. Prerequisites
 
 - **Python:** 3.10, 3.11, 3.12, 3.13, or 3.14
-- **Node.js:** 18, 20, 22, or 24 (with `npm`)
+- **Node.js:** 20.19+, 22.12+, or 24 (with `npm`); required by Vite 8
 - **Git**
 
 ---
@@ -24,8 +24,8 @@ This guide provides step-by-step instructions for running, testing, and developi
 
 2. Configure environment file (`.env`):
    ```env
-   SECRET_KEY=elite-portal-dev-secret-2025-fxec
-   DATABASE_URL=postgresql://neondb_owner:npg_icJdzol1kM5Z@ep-wild-mouse-b4cbjh2h-pooler.c-6.us-east-2.aws.neon.tech/neondb?sslmode=require&channel_binding=require
+   SECRET_KEY=change-me-to-a-long-random-string
+   DATABASE_URL=postgresql://USER:PASSWORD@HOST/DBNAME?sslmode=require
    FLASK_ENV=development
    INSTITUTION_NAME=Francis Xavier Engineering College
    INSTITUTION_TIMEZONE=Asia/Kolkata

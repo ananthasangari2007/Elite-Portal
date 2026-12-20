@@ -281,17 +281,8 @@ def delete_student_authorization(
 
 
 # ── Admin Student Directory ───────────────────────────────────────────────
-@router.get("/students")
-def list_students(
-    search: Optional[str] = Query(None),
-    domain_id: Optional[int] = Query(None),
-    status: Optional[str] = Query(None),
-    attendance: Optional[str] = Query(None),
-    sort: str = Query("name_asc"),
-    page: int = Query(1, ge=1),
-    per_page: int = Query(25, ge=1, le=100),
-    current_user: User = Depends(require_roles("admin")),
-):
+def _students_query(search, domain_id, status, attendance, sort):
+    """Filtered and sorted directory query, shared by the list and export routes."""
     if sort not in VALID_SORTS:
         raise ApiError("Invalid sort option.", 400, "invalid_sort")
 
@@ -409,7 +400,21 @@ def list_students(
         "attendance_desc": (attended_expr.desc(), name_expr.asc(), User.id.asc()),
         "attendance_asc": (attended_expr.asc(), name_expr.asc(), User.id.asc()),
     }
-    query = query.order_by(*order_map[sort])
+    return query.order_by(*order_map[sort])
+
+
+@router.get("/students")
+def list_students(
+    search: Optional[str] = Query(None),
+    domain_id: Optional[int] = Query(None),
+    status: Optional[str] = Query(None),
+    attendance: Optional[str] = Query(None),
+    sort: str = Query("name_asc"),
+    page: int = Query(1, ge=1),
+    per_page: int = Query(25, ge=1, le=100),
+    current_user: User = Depends(require_roles("admin")),
+):
+    query = _students_query(search, domain_id, status, attendance, sort)
 
     paged = paginate(query, page=page, per_page=per_page, default_per_page=25, max_per_page=100)
     page_rows = paged["items"]
@@ -488,6 +493,67 @@ def list_students(
         )
 
     return ok(items, meta=paged["meta"])
+
+
+def _xl_safe(value):
+    # Stop Excel treating user-entered text as a formula (CSV/formula injection).
+    if isinstance(value, str) and value[:1] in ("=", "+", "-", "@", "\t", "\r"):
+        return "'" + value
+    return value
+
+
+@router.get("/students/export")
+def export_students(
+    search: Optional[str] = Query(None),
+    domain_id: Optional[int] = Query(None),
+    status: Optional[str] = Query(None),
+    attendance: Optional[str] = Query(None),
+    sort: str = Query("name_asc"),
+    format: str = Query("xlsx", pattern="^(xlsx|names)$"),
+    current_user: User = Depends(require_roles("admin")),
+):
+    """Every student matching the filters, in the chosen sort. No pagination."""
+    rows = _students_query(search, domain_id, status, attendance, sort).all()
+
+    if format == "names":
+        return ok([r[0].name for r in rows])
+
+    from io import BytesIO
+
+    from fastapi.responses import Response
+    from openpyxl import Workbook
+    from openpyxl.styles import Font
+
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "Students"
+    ws.append([
+        "S.No", "Name", "Email", "Register Number", "Department", "Year",
+        "Section", "Primary Domain", "Points", "Attended", "Absent", "Account Status",
+    ])
+    for c in ws[1]:
+        c.font = Font(bold=True)
+    ws.freeze_panes = "A2"
+    for i, (u, pts, att, absent, _attempts, dom) in enumerate(rows, start=1):
+        ws.append([
+            i, _xl_safe(u.name), _xl_safe(u.email), _xl_safe(u.register_number),
+            _xl_safe(u.department), u.year, _xl_safe(u.section), _xl_safe(dom),
+            int(pts or 0), int(att or 0), int(absent or 0),
+            "active" if u.is_active_account else "inactive",
+        ])
+    for col, width in zip("ABCDEFGHIJKL", (6, 28, 34, 18, 18, 8, 9, 22, 9, 10, 8, 14)):
+        ws.column_dimensions[col].width = width
+    buf = BytesIO()
+    wb.save(buf)
+
+    audit(current_user.id, "export.students")
+    db.session.commit()
+    fname = f"students_{sort}_{now_utc().strftime('%Y-%m-%d')}.xlsx"
+    return Response(
+        content=buf.getvalue(),
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": f'attachment; filename="{fname}"'},
+    )
 
 
 @router.get("/students/{student_id:int}")
