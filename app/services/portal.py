@@ -14,6 +14,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import joinedload
 
 from app import db
+from app.services.security_log import security_event
 from app.models import (
     Announcement,
     Appeal,
@@ -659,6 +660,8 @@ def audit(
         ip_address=ip_address,
     )
     db.session.add(row)
+    # Action name and ids only; old/new values can hold secrets or personal data.
+    security_event("admin_action", action=action, actor_id=actor_id, target_type=target_type, target_id=target_id, ip=ip_address)
     return row
 
 

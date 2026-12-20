@@ -15,13 +15,14 @@ from pathlib import Path
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from sqlalchemy import text
 from starlette.concurrency import run_in_threadpool
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from config import Config
+from app.services.security_log import security_event
 from app.fastapi.auth import check_csrf
 from app.fastapi.database import db, remove_session, request_scope
 from app.fastapi.utils import ApiError
@@ -48,6 +49,8 @@ INDEX_HTML = DIST_DIR / "index.html"
 
 APP_VERSION = "1.1.0"
 MUTATING_METHODS = {"POST", "PUT", "PATCH", "DELETE"}
+# Platform health probes hit the container over plain HTTP, so they skip the HTTPS redirect.
+HTTPS_REDIRECT_EXEMPT = {"/health", "/ready", "/api/v1/health", "/api/v1/ready"}
 REQUEST_ID_RE = re.compile(r"[A-Za-z0-9-]{8,64}")
 SECURITY_HEADERS = {
     "X-Content-Type-Options": "nosniff",
@@ -55,6 +58,26 @@ SECURITY_HEADERS = {
     "Referrer-Policy": "strict-origin-when-cross-origin",
     "Permissions-Policy": "camera=(), microphone=(), geolocation=()",
 }
+# 'unsafe-inline' scripts: the student web-preview iframe (srcdoc) inherits this policy and
+# runs student-written inline <script>. It stays sandboxed without allow-same-origin.
+# 'unsafe-inline' styles: React inline styles and Tailwind. Images/media allow https: because
+# R2 presigned URLs and Google avatars use varying hosts.
+CONTENT_SECURITY_POLICY = "; ".join([
+    "default-src 'self'",
+    "script-src 'self' 'unsafe-inline' https://apis.google.com",
+    "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
+    "font-src 'self' data: https://fonts.gstatic.com",
+    "img-src 'self' data: blob: https:",
+    "media-src 'self' blob: https:",
+    "connect-src 'self' https://*.googleapis.com https://*.r2.cloudflarestorage.com",
+    "frame-src 'self' blob: https://*.firebaseapp.com https://accounts.google.com "
+    "https://www.youtube.com https://www.youtube-nocookie.com https://player.vimeo.com",
+    "frame-ancestors 'none'",
+    "object-src 'none'",
+    "base-uri 'self'",
+    "form-action 'self'",
+])
+CSP_EXEMPT_PREFIXES = ("/api/docs", "/api/openapi.json")  # Swagger UI needs a CDN and inline script
 
 
 def _allowed_origins() -> list[str]:
@@ -124,8 +147,12 @@ def create_app() -> FastAPI:
 
     @app.middleware("http")
     async def request_lifecycle_middleware(request: Request, call_next):
+        # uvicorn --proxy-headers makes url.scheme follow the proxy's X-Forwarded-Proto.
+        if Config.is_production and request.url.scheme == "http" and request.url.path not in HTTPS_REDIRECT_EXEMPT:
+            return RedirectResponse(str(request.url.replace(scheme="https")), status_code=308)
         supplied_id = request.headers.get("X-Request-ID", "")
         req_id = supplied_id if REQUEST_ID_RE.fullmatch(supplied_id) else secrets.token_hex(8)
+        request.state.request_id = req_id
         start_time = time.perf_counter()
 
         # One DB session per request; uncommitted work is rolled back when the request ends.
@@ -135,6 +162,7 @@ def create_app() -> FastAPI:
             if request.method in MUTATING_METHODS and request.url.path.startswith("/api/"):
                 csrf_error = check_csrf(request)
             if csrf_error is not None:
+                security_event("forbidden", request, reason="csrf_failed")
                 response = JSONResponse(status_code=403, content=csrf_error)
             else:
                 response = await call_next(request)
@@ -147,7 +175,12 @@ def create_app() -> FastAPI:
         response.headers["X-Response-Time"] = f"{duration_ms:.2f}ms"
         for header, value in SECURITY_HEADERS.items():
             response.headers.setdefault(header, value)
+        if Config.is_production:
+            # Browsers refuse plain HTTP for a year once they have seen this over HTTPS.
+            response.headers.setdefault("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
         path = request.url.path
+        if not path.startswith(CSP_EXEMPT_PREFIXES):
+            response.headers.setdefault("Content-Security-Policy", CONTENT_SECURITY_POLICY)
         if path.startswith("/api/"):
             response.headers.setdefault("Cache-Control", "no-store")
             # Path + status + timing only: no query strings, bodies or credentials in logs.
@@ -157,6 +190,8 @@ def create_app() -> FastAPI:
     # ── Exception handlers: every API error uses {"error": {"code", "message"}} ──
     @app.exception_handler(ApiError)
     async def handle_api_error(request: Request, exc: ApiError):
+        if exc.status_code == 403:
+            security_event("forbidden", request, reason=exc.code, method=request.method)
         return JSONResponse(status_code=exc.status_code, content=exc.to_dict())
 
     @app.exception_handler(RequestValidationError)
@@ -185,10 +220,17 @@ def create_app() -> FastAPI:
 
     @app.exception_handler(Exception)
     async def handle_general_exception(request: Request, exc: Exception):
-        logger.exception("Unhandled exception on %s %s", request.method, request.url.path)
+        # Runs outside the lifecycle middleware's response path, so set the ID header here.
+        ref = getattr(request.state, "request_id", None) or secrets.token_hex(8)
+        logger.exception("[%s] Unhandled exception on %s %s", ref, request.method, request.url.path)
         return JSONResponse(
             status_code=500,
-            content={"error": {"code": "server_error", "message": "An internal server error occurred."}},
+            content={"error": {
+                "code": "server_error",
+                "message": f"Something went wrong. Quote reference {ref} when contacting support.",
+                "request_id": ref,
+            }},
+            headers={"X-Request-ID": ref},
         )
 
     # ── Health (liveness) and readiness ───────────────────────────────────────

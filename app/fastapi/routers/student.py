@@ -923,7 +923,7 @@ def save_answer(attempt_id: int, payload: SaveAnswerPayload, user: User = Depend
     return ok({"saved": True, "saved_at": iso(now_utc())})
 
 
-@router.post("/attempts/{attempt_id}/exit-otp")
+@router.post("/attempts/{attempt_id}/exit-otp", dependencies=[Depends(rate_limit("exit_otp", 10, 60))])
 def verify_exit_otp(
     attempt_id: int, payload: Optional[OtpPayload] = None, user: User = Depends(require_roles("student"))
 ):
@@ -995,7 +995,7 @@ def submit_attempt(
     return ok({"attempt": attempt_public(attempt, include_detail=True)})
 
 
-@router.post("/attempts/{attempt_id}/run-code")
+@router.post("/attempts/{attempt_id}/run-code", dependencies=[Depends(rate_limit("run_code", 30, 60))])
 def run_code_test(attempt_id: int, payload: RunCodePayload, user: User = Depends(require_roles("student"))):
     attempt = db.session.get(AssessmentAttempt, attempt_id)
     if attempt is None or attempt.student_id != user.id:
