@@ -17,4 +17,6 @@ uploads/
 htmlcov/
 dist/
 build/
+node_modules/
+*.tsbuildinfo
 *.egg-info/
