@@ -16,7 +16,7 @@ os.environ["SECRET_KEY"] = "pytest-secret-key"
 os.environ["RATELIMIT_ENABLED"] = "false"
 os.environ.pop("ROSTER_APPS_SCRIPT_URL", None)
 os.environ["UPLOAD_FOLDER"] = str(Path(tempfile.gettempdir()) / "elite_portal_pytest_uploads")
-for _key in ("R2_ENDPOINT_URL", "R2_ACCESS_KEY_ID", "R2_SECRET_ACCESS_KEY", "MAIL_SERVER"):
+for _key in ("CLOUDINARY_CLOUD_NAME", "CLOUDINARY_API_KEY", "CLOUDINARY_API_SECRET", "MAIL_SERVER"):
     os.environ[_key] = ""
 
 import pytest  # noqa: E402

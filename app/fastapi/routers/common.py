@@ -4,12 +4,14 @@ from __future__ import annotations
 import logging
 import mimetypes
 import re
+import urllib.error
+import urllib.request
 from pathlib import Path
 from typing import Optional
 
 from fastapi import APIRouter, Depends, File, Form, Query, Request, Response, UploadFile
+from fastapi.responses import FileResponse, StreamingResponse
 from app.fastapi.ratelimit import rate_limit
-from fastapi.responses import FileResponse, RedirectResponse
 from pydantic import BaseModel
 from sqlalchemy import text
 
@@ -24,8 +26,10 @@ from app.services.profile import public_profile
 from app.services.roster import roster_enabled
 from app.services.storage import (
     ALLOWED_EXTENSIONS,
+    cloudinary_configured,
+    DEFAULT_SIGNED_URL_TTL_SECONDS,
     file_url,
-    r2_configured,
+    local_exists,
     read_local,
     secure_filename,
     StorageError,
@@ -166,7 +170,7 @@ def public_config():
                 {"key": "admin", "label": "Admin Login", "description": "Manage users, domains, platform settings, and reports."},
             ],
             "firebase_project_id": getattr(Config, "FIREBASE_PROJECT_ID", "elite-portal-bacd9"),
-            "storage": "r2" if r2_configured() else "local",
+            "storage": "cloudinary" if cloudinary_configured() else "local",
             "roster_verification": roster_enabled(),
         }
     )
@@ -235,7 +239,8 @@ def upload(
             if ext not in {"png", "jpg", "jpeg", "webp", "gif"}:
                 raise ValueError("Profile photo must be a PNG, JPG, JPEG, WEBP, or GIF image.")
         validate_upload(file, max_bytes=max_bytes)
-        meta = save_file(file, folder=target_folder)
+        meta = save_file(file, folder=target_folder, uploaded_by=user.id)
+        db.session.commit()
     except ValueError as exc:
         raise ApiError(str(exc), 400, "invalid_file") from exc
     except StorageError as exc:
@@ -249,6 +254,7 @@ def download(
     key: str,
     request: Request,
     download: bool = Query(False),
+    signed_url: bool = Query(False),
     filename: Optional[str] = Query(None),
 ):
     user = get_current_user_optional(request)
@@ -258,24 +264,59 @@ def download(
         raise ApiError("You do not have access to this file.", 403, "forbidden")
 
     resolved_name = _resolved_download_name(key, Path(key).name, filename)
+    media_type = mimetypes.guess_type(resolved_name)[0] or "application/octet-stream"
+    disposition = "attachment" if download else "inline"
 
-    if r2_configured():
-        url = file_url(key, download=download, download_name=resolved_name)
+    if signed_url:
+        if Config.is_production and not cloudinary_configured():
+            raise ApiError("Cloud storage is not configured.", 503, "storage_unavailable")
+        url = file_url(key, expires=DEFAULT_SIGNED_URL_TTL_SECONDS, download=download, download_name=resolved_name)
         if not url:
             raise ApiError("File could not be retrieved.", 502, "storage_error")
-        return RedirectResponse(url)
+        return ok({"url": url, "expires_in": DEFAULT_SIGNED_URL_TTL_SECONDS})
 
-    try:
+    if not getattr(Config, "is_production", False) and local_exists(key):
         path = read_local(key)
-    except (ValueError, FileNotFoundError):
-        raise ApiError("File not found.", 404, "not_found")
-    media_type = mimetypes.guess_type(resolved_name)[0] or mimetypes.guess_type(path.name)[0] or "application/octet-stream"
-    return FileResponse(
-        path,
-        media_type=media_type,
-        filename=resolved_name,
-        content_disposition_type="attachment" if download else "inline",
-    )
+        media_type = mimetypes.guess_type(resolved_name)[0] or mimetypes.guess_type(path.name)[0] or "application/octet-stream"
+        return FileResponse(
+            path,
+            media_type=media_type,
+            filename=resolved_name,
+            content_disposition_type=disposition,
+        )
+
+    if cloudinary_configured():
+        url = file_url(key, expires=DEFAULT_SIGNED_URL_TTL_SECONDS, download=download, download_name=resolved_name)
+        if not url:
+            raise ApiError("File could not be retrieved.", 502, "storage_error")
+        try:
+            remote = urllib.request.urlopen(url, timeout=20)
+        except urllib.error.HTTPError as exc:
+            if exc.code == 404:
+                raise ApiError("File not found.", 404, "not_found") from exc
+            raise ApiError("File could not be retrieved.", 502, "storage_error") from exc
+        except Exception as exc:
+            raise ApiError("File could not be retrieved.", 502, "storage_error") from exc
+
+        remote_ct = remote.headers.get("Content-Type") or media_type
+
+        def _iter_remote():
+            try:
+                while True:
+                    chunk = remote.read(64 * 1024)
+                    if not chunk:
+                        break
+                    yield chunk
+            finally:
+                remote.close()
+
+        return StreamingResponse(
+            _iter_remote(),
+            media_type=remote_ct,
+            headers={"Content-Disposition": f'{disposition}; filename="{resolved_name}"'},
+        )
+
+    raise ApiError("File not found.", 404, "not_found")
 
 
 @router.get("/requests/{request_id}")
@@ -371,7 +412,7 @@ def upload_config(user: User = Depends(get_current_user)):
     return ok(
         {
             "allowed_extensions": sorted(ALLOWED_EXTENSIONS),
-            "max_bytes": int(getattr(Config, "MAX_UPLOAD_BYTES", 25 * 1024 * 1024)),
-            "storage": "r2" if r2_configured() else "local",
+            "max_bytes": int(getattr(Config, "MAX_UPLOAD_BYTES", 10 * 1024 * 1024)),
+            "storage": "cloudinary" if cloudinary_configured() else "local",
         }
     )
