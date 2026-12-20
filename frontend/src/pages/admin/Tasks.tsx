@@ -140,7 +140,7 @@ function TaskForm({ task, onClose, onSaved }: { task?: any; onClose: () => void;
   const [busy, setBusy] = useState(false);
 
   useEffect(() => {
-    if (!editing && isCoordinator && domains?.length && form.domain_id === "") {
+    if (!editing && isCoordinator && domains?.length === 1 && form.domain_id === "") {
       setForm((prev: any) => ({ ...prev, domain_id: String(domains[0].id) }));
     }
   }, [editing, isCoordinator, domains]);
@@ -207,7 +207,7 @@ function TaskForm({ task, onClose, onSaved }: { task?: any; onClose: () => void;
         </div>
         <Field label="Domain">
           <select className="input" value={form.domain_id} onChange={(e) => set("domain_id", e.target.value)}>
-            {!isCoordinator && <option value="">All domains</option>}
+            {(!isCoordinator || (domains && domains.length > 1)) && <option value="">All domains (all students)</option>}
             {(domains || []).map((d) => <option key={d.id} value={d.id}>{d.name}</option>)}
           </select>
         </Field>

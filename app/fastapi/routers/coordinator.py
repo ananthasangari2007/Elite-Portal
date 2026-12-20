@@ -981,6 +981,13 @@ def update_assessment(assessment_id: int, data: dict = Depends(json_body), user:
         assessment.status = data["status"]
         if data["status"] == "published" and not assessment.published_at:
             assessment.published_at = now_utc()
+    if "require_otp" in data:
+        if data["require_otp"]:
+            if not assessment.start_otp or not assessment.finish_otp:
+                _issue_otps(assessment)
+        else:
+            assessment.start_otp = None
+            assessment.finish_otp = None
     if "pass_mark" in data or "required_level_ids" in data:
         pm = get_int(data["pass_mark"], None, 0, name="pass_mark") if data.get("pass_mark") is not None else None
         if "pass_mark" not in data:

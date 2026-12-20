@@ -307,7 +307,12 @@ def question_public(question, include_answers: bool = False) -> dict:
     return data
 
 
-def assessment_public(assessment, include_questions: bool = False, include_answers: bool = False) -> dict:
+def assessment_public(
+    assessment,
+    include_questions: bool = False,
+    include_answers: bool = False,
+    question_count: Optional[int] = None,
+) -> dict:
     data = {
         "id": assessment.id,
         "domain_id": assessment.domain_id,
@@ -336,7 +341,7 @@ def assessment_public(assessment, include_questions: bool = False, include_answe
         "scheduled_end": iso(assessment.scheduled_end),
         "instructions": assessment.instructions,
         "available": assessment.is_available,
-        "question_count": len(assessment.questions),
+        "question_count": question_count if question_count is not None else len(assessment.questions),
         # Flags only; the codes themselves stay staff-side.
         "requires_start_otp": bool(assessment.start_otp),
         "requires_finish_otp": bool(assessment.finish_otp),

@@ -7,6 +7,7 @@ from typing import List, Optional
 
 from fastapi import APIRouter, Depends, Query, Request
 from pydantic import BaseModel
+from sqlalchemy.orm import joinedload
 
 from app import db
 from app.fastapi.auth import ApiError, require_roles
@@ -182,7 +183,11 @@ def task_evidence(
     user: User = Depends(require_roles("faculty", "coordinator", "admin")),
 ):
     scoped = _scope_ids(user)
-    query = TaskEvidence.query
+    query = TaskEvidence.query.options(
+        joinedload(TaskEvidence.task),
+        joinedload(TaskEvidence.student),
+        joinedload(TaskEvidence.reviewer),
+    )
     if scoped is not None:
         query = query.filter(TaskEvidence.student_id.in_(scoped or [-1]))
     if status:

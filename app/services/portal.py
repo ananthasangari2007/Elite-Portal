@@ -14,6 +14,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import joinedload
 
 from app import db
+from app.services.cache import cached, invalidate_key, invalidate_prefix
 from app.models import (
     Announcement,
     Appeal,
@@ -172,6 +173,8 @@ def award_points(
         if existing is not None:
             return existing
         raise
+    invalidate_prefix("leaderboard", "faculty_dashboard", "coordinator_dashboard")
+    invalidate_key(("student_dashboard", student_id))
     return entry
 
 
@@ -181,6 +184,8 @@ def reverse_points(entry: PointLedger, reversed_by: int):
     entry.is_reversed = True
     entry.reversed_by = reversed_by
     entry.reversed_at = now_utc()
+    invalidate_prefix("leaderboard", "faculty_dashboard", "coordinator_dashboard")
+    invalidate_key(("student_dashboard", entry.student_id))
     return entry
 
 
@@ -424,60 +429,67 @@ def domain_progress(student_id: int, domain_id: int) -> dict:
     }
 
 
-def domain_progress_map(student_id: int, domain_ids: list[int]) -> dict[int, dict]:
+def domain_progress_map(
+    student_id: int,
+    domain_ids: list[int],
+    preloaded_completions: list | None = None,
+) -> dict[int, dict]:
     """Return batched learning-day progress and next incomplete day per domain."""
     if not domain_ids:
         return {}
 
-    pub_counts: dict[int, int] = {}
-    for dom_id, cnt in (
-        db.session.query(LearningDay.domain_id, func.count(LearningDay.id))
-        .filter(LearningDay.domain_id.in_(domain_ids), LearningDay.status == "published")
-        .group_by(LearningDay.domain_id)
-        .all()
-    ):
-        pub_counts[dom_id] = int(cnt)
-
-    comp_counts: dict[int, int] = {}
-    for dom_id, cnt in (
-        db.session.query(LearningDay.domain_id, func.count(func.distinct(LearningDay.id)))
-        .join(ContentCompletion, ContentCompletion.learning_day_id == LearningDay.id)
-        .filter(
-            LearningDay.domain_id.in_(domain_ids),
-            ContentCompletion.student_id == student_id,
-            ContentCompletion.is_day_complete.is_(True),
+    days = (
+        db.session.query(
+            LearningDay.id,
+            LearningDay.domain_id,
+            LearningDay.day_number,
+            LearningDay.title,
+            LearningDay.status,
         )
-        .group_by(LearningDay.domain_id)
-        .all()
-    ):
-        comp_counts[dom_id] = int(cnt)
-
-    candidate_days = (
-        LearningDay.query.filter(
+        .filter(
             LearningDay.domain_id.in_(domain_ids),
             LearningDay.status.in_(["published", "locked"]),
         )
         .order_by(LearningDay.domain_id.asc(), LearningDay.day_number.asc())
         .all()
     )
-    completed_day_ids: set[int] = set()
-    if candidate_days:
-        completed_day_ids = {
-            c.learning_day_id
-            for c in ContentCompletion.query.filter(
+
+    pub_counts: dict[int, int] = {}
+    day_domain_map: dict[int, int] = {}
+    for day_id, dom_id, _num, _title, status in days:
+        day_domain_map[day_id] = dom_id
+        if status == "published":
+            pub_counts[dom_id] = pub_counts.get(dom_id, 0) + 1
+
+    if preloaded_completions is None:
+        completions = (
+            db.session.query(ContentCompletion.learning_day_id)
+            .filter(
                 ContentCompletion.student_id == student_id,
                 ContentCompletion.is_day_complete.is_(True),
-                ContentCompletion.learning_day_id.in_([d.id for d in candidate_days]),
-            ).all()
+                ContentCompletion.learning_day_id.in_(list(day_domain_map.keys()) or [-1]),
+            )
+            .all()
+        )
+        completed_day_ids = {row[0] for row in completions}
+    else:
+        completed_day_ids = {
+            c.learning_day_id for c in preloaded_completions if c.is_day_complete
         }
 
+    comp_counts: dict[int, int] = {}
+    for day_id in completed_day_ids:
+        dom_id = day_domain_map.get(day_id)
+        if dom_id is not None:
+            comp_counts[dom_id] = comp_counts.get(dom_id, 0) + 1
+
     next_by_domain: dict[int, dict] = {}
-    for day in candidate_days:
-        if day.domain_id not in next_by_domain and day.id not in completed_day_ids:
-            next_by_domain[day.domain_id] = {
-                "id": day.id,
-                "day_number": day.day_number,
-                "title": day.title,
+    for day_id, dom_id, day_number, title, _status in days:
+        if dom_id not in next_by_domain and day_id not in completed_day_ids:
+            next_by_domain[dom_id] = {
+                "id": day_id,
+                "day_number": day_number,
+                "title": title,
             }
 
     result: dict[int, dict] = {}
@@ -497,7 +509,14 @@ def _streak_summary(student_id: int) -> dict:
     today = business_date()
     week_start = today - timedelta(days=6)
     rows = (
-        db.session.query(TaskEvidence.submission_date, TaskEvidence.status, EliteTask.title)
+        db.session.query(
+            TaskEvidence.submission_date,
+            TaskEvidence.status,
+            EliteTask.title,
+            TaskEvidence.task_id,
+            TaskEvidence.submitted_at,
+            TaskEvidence.id,
+        )
         .join(EliteTask, TaskEvidence.task_id == EliteTask.id)
         .filter(
             TaskEvidence.student_id == student_id,
@@ -505,10 +524,13 @@ def _streak_summary(student_id: int) -> dict:
         )
         .all()
     )
-    approved = {d for d, st, _ in rows if st == "approved"}
-    pending = {d for d, st, _ in rows if st == "pending"}
+    approved = {d for d, st, *_ in rows if st == "approved"}
+    pending = {d for d, st, *_ in rows if st == "pending"}
+    approved_total = sum(1 for _d, st, *_ in rows if st == "approved")
+    today_rows = [(submitted_at, eid, tid) for d, _st, _title, tid, submitted_at, eid in rows if d == today]
+    today_latest_task_id = max(today_rows, key=lambda r: (r[0] or datetime.min, r[1]))[2] if today_rows else None
     week_items: dict[date, list[dict]] = {}
-    for d, st, title in rows:
+    for d, st, title, *_ in rows:
         if d >= week_start:
             week_items.setdefault(d, []).append({"title": title, "status": st})
 
@@ -552,6 +574,8 @@ def _streak_summary(student_id: int) -> dict:
         "current_streak": current,
         "best_streak": best,
         "streak_week": streak_week,
+        "approved_total": approved_total,
+        "today_latest_task_id": today_latest_task_id,
     }
 
 
@@ -617,6 +641,8 @@ def submit_daily_task(*, task: EliteTask, student_id: int, evidence: dict) -> Ta
         raise ValueError(
             "You have already submitted this Elite Task today. One submission per assigned task is allowed each day."
         ) from exc
+    invalidate_key(("student_dashboard", student_id))
+    invalidate_prefix("faculty_dashboard")
     return row
 
 
@@ -697,6 +723,21 @@ def leaderboard(
     limit: int = 20,
 ):
     """Eligible points only: ledger rows that are not reversed."""
+    dept_key = (department or "").strip().lower()
+    return cached(
+        ("leaderboard", scope, domain_id, month, dept_key, limit),
+        45.0,
+        lambda: _compute_leaderboard(scope=scope, domain_id=domain_id, month=month, department=department, limit=limit),
+    )
+
+
+def _compute_leaderboard(
+    scope: str = "overall",
+    domain_id: int | None = None,
+    month: str | None = None,
+    department: str | None = None,
+    limit: int = 20,
+):
     query = (
         db.session.query(
             User.id,
@@ -797,9 +838,19 @@ def student_leaderboard_ranks(student_id: int) -> dict:
 
 # ── Dashboard aggregations ────────────────────────────────────────────────
 def student_dashboard(student_id: int) -> dict:
+    return cached(("student_dashboard", student_id), 30.0, lambda: _compute_student_dashboard(student_id))
+
+
+def _compute_student_dashboard(student_id: int) -> dict:
     domains = enrolled_domains(student_id)
     domain_ids = [d.id for d in domains]
-    progress_by_domain = domain_progress_map(student_id, domain_ids)
+
+    all_completions = (
+        ContentCompletion.query.options(joinedload(ContentCompletion.learning_day))
+        .filter(ContentCompletion.student_id == student_id)
+        .all()
+    )
+    progress_by_domain = domain_progress_map(student_id, domain_ids, preloaded_completions=all_completions)
 
     progress = [
         {
@@ -818,14 +869,14 @@ def student_dashboard(student_id: int) -> dict:
     )
     streak = _streak_summary(student_id)
 
-    videos_completed = 0
-    for (watched,) in (
-        db.session.query(ContentCompletion.videos_watched)
-        .filter(ContentCompletion.student_id == student_id)
-        .all()
-    ):
-        if isinstance(watched, list):
-            videos_completed += len(watched)
+    videos_completed = sum(
+        len(cc.videos_watched) for cc in all_completions if isinstance(cc.videos_watched, list)
+    )
+    recent_completions = sorted(
+        (cc for cc in all_completions if cc.is_day_complete),
+        key=lambda cc: cc.completed_at or cc.created_at or datetime.min,
+        reverse=True,
+    )[:4]
 
     assessments_completed = AssessmentAttempt.query.filter(
         AssessmentAttempt.student_id == student_id,
@@ -844,7 +895,7 @@ def student_dashboard(student_id: int) -> dict:
         .limit(5)
         .all()
     )
-    submitted_today = today_submission(student_id)
+    submitted_today_task_id = streak["today_latest_task_id"]
 
     upcoming = (
         Assessment.query.filter(
@@ -864,15 +915,12 @@ def student_dashboard(student_id: int) -> dict:
         .all()
     )
 
-    recent_completions = (
-        ContentCompletion.query.filter_by(student_id=student_id, is_day_complete=True)
-        .order_by(ContentCompletion.completed_at.desc())
-        .limit(4)
-        .all()
-    )
-
     appeals_assigned = (
-        Appeal.query.filter(
+        Appeal.query.options(
+            joinedload(Appeal.assigned_reviewer),
+            joinedload(Appeal.attempt).joinedload(AssessmentAttempt.assessment),
+        )
+        .filter(
             Appeal.student_id == student_id,
             Appeal.status == "in_review",
             Appeal.assigned_to.isnot(None),
@@ -907,11 +955,11 @@ def student_dashboard(student_id: int) -> dict:
                 "potential_points": t.potential_points,
                 "due_date": iso(t.due_date),
                 "domain_id": t.domain_id,
-                "submitted": submitted_today is not None and submitted_today.task_id == t.id,
+                "submitted": submitted_today_task_id is not None and submitted_today_task_id == t.id,
             }
             for t in today_tasks
         ],
-        "daily_task_submitted": submitted_today is not None,
+        "daily_task_submitted": submitted_today_task_id is not None,
         "upcoming_assessments": [
             {
                 "id": a.id,
@@ -973,6 +1021,10 @@ def _completion_by_day(domain_ids: list[int]) -> list[dict]:
 
 
 def coordinator_dashboard(user: User) -> dict:
+    return cached(("coordinator_dashboard", user.id), 30.0, lambda: _compute_coordinator_dashboard(user))
+
+
+def _compute_coordinator_dashboard(user: User) -> dict:
     domain_ids = domain_ids_for(user, "coordinator")
     domains = Domain.query.filter(Domain.id.in_(domain_ids or [-1])).all()
 
@@ -981,24 +1033,50 @@ def coordinator_dashboard(user: User) -> dict:
         LearningDay.domain_id.in_(domain_ids or [-1]), LearningDay.status == "published"
     ).count()
 
-    attempts = (
-        AssessmentAttempt.query.join(Assessment, Assessment.id == AssessmentAttempt.assessment_id)
-        .filter(Assessment.domain_id.in_(domain_ids or [-1]))
+    attempt_status_counts = dict(
+        db.session.query(AssessmentAttempt.status, func.count(AssessmentAttempt.id))
+        .join(Assessment, Assessment.id == AssessmentAttempt.assessment_id)
+        .filter(
+            Assessment.domain_id.in_(domain_ids or [-1]),
+            AssessmentAttempt.status.in_(["submitted", "graded"]),
+        )
+        .group_by(AssessmentAttempt.status)
+        .all()
     )
-    submitted = attempts.filter(
-        AssessmentAttempt.status.in_(["submitted", "graded"])
-    ).count()
-    pending = attempts.filter(AssessmentAttempt.status == "submitted").count()
+    pending = int(attempt_status_counts.get("submitted", 0))
+    submitted = pending + int(attempt_status_counts.get("graded", 0))
+
+    student_counts = dict(
+        db.session.query(StudentDomainEnrollment.domain_id, func.count(StudentDomainEnrollment.id))
+        .filter(StudentDomainEnrollment.domain_id.in_(domain_ids or [-1]), StudentDomainEnrollment.is_active.is_(True))
+        .group_by(StudentDomainEnrollment.domain_id)
+        .all()
+    )
+    pub_day_counts = dict(
+        db.session.query(LearningDay.domain_id, func.count(LearningDay.id))
+        .filter(LearningDay.domain_id.in_(domain_ids or [-1]), LearningDay.status == "published")
+        .group_by(LearningDay.domain_id)
+        .all()
+    )
 
     pending_rows = (
-        attempts.filter(AssessmentAttempt.status == "submitted")
+        AssessmentAttempt.query.options(
+            joinedload(AssessmentAttempt.student),
+            joinedload(AssessmentAttempt.assessment),
+        )
+        .join(Assessment, Assessment.id == AssessmentAttempt.assessment_id)
+        .filter(Assessment.domain_id.in_(domain_ids or [-1]), AssessmentAttempt.status == "submitted")
         .order_by(AssessmentAttempt.submitted_at.asc())
         .limit(6)
         .all()
     )
 
     recent = (
-        AssessmentAttempt.query.join(Assessment, Assessment.id == AssessmentAttempt.assessment_id)
+        AssessmentAttempt.query.options(
+            joinedload(AssessmentAttempt.student),
+            joinedload(AssessmentAttempt.assessment),
+        )
+        .join(Assessment, Assessment.id == AssessmentAttempt.assessment_id)
         .filter(
             Assessment.domain_id.in_(domain_ids or [-1]),
             AssessmentAttempt.status.in_(["submitted", "graded"]),
@@ -1027,8 +1105,8 @@ def coordinator_dashboard(user: User) -> dict:
                 "code": d.code,
                 "name": d.name,
                 "color": d.color,
-                "students": d.student_count,
-                "published_days": d.published_days_count,
+                "students": int(student_counts.get(d.id, 0)),
+                "published_days": int(pub_day_counts.get(d.id, 0)),
             }
             for d in domains
         ],
@@ -1060,6 +1138,10 @@ def coordinator_dashboard(user: User) -> dict:
 
 
 def faculty_dashboard(user: User) -> dict:
+    return cached(("faculty_dashboard", user.id), 30.0, lambda: _compute_faculty_dashboard(user))
+
+
+def _compute_faculty_dashboard(user: User) -> dict:
     domain_ids = domain_ids_for(user)
     scoped = student_ids_in_domains(domain_ids)
     if not domain_ids:
@@ -1081,9 +1163,35 @@ def faculty_dashboard(user: User) -> dict:
     ).count()
 
     domains = Domain.query.filter(Domain.id.in_(domain_ids or [-1])).all()
+    enrolled_counts = dict(
+        db.session.query(StudentDomainEnrollment.domain_id, func.count(StudentDomainEnrollment.id))
+        .filter(
+            StudentDomainEnrollment.domain_id.in_(domain_ids or [-1]),
+            StudentDomainEnrollment.student_id.in_(scoped or [-1]),
+            StudentDomainEnrollment.is_active.is_(True),
+        )
+        .group_by(StudentDomainEnrollment.domain_id)
+        .all()
+    )
+    pub_day_counts = dict(
+        db.session.query(LearningDay.domain_id, func.count(LearningDay.id))
+        .filter(LearningDay.domain_id.in_(domain_ids or [-1]), LearningDay.status == "published")
+        .group_by(LearningDay.domain_id)
+        .all()
+    )
+    assessment_counts = dict(
+        db.session.query(Assessment.domain_id, func.count(Assessment.id))
+        .filter(Assessment.domain_id.in_(domain_ids or [-1]))
+        .group_by(Assessment.domain_id)
+        .all()
+    )
 
     pending_rows = (
-        AssessmentAttempt.query.join(Assessment, Assessment.id == AssessmentAttempt.assessment_id)
+        AssessmentAttempt.query.options(
+            joinedload(AssessmentAttempt.student),
+            joinedload(AssessmentAttempt.assessment).joinedload(Assessment.domain),
+        )
+        .join(Assessment, Assessment.id == AssessmentAttempt.assessment_id)
         .filter(Assessment.domain_id.in_(domain_ids or [-1]), AssessmentAttempt.status == "submitted")
         .order_by(AssessmentAttempt.submitted_at.asc())
         .limit(6)
@@ -1091,7 +1199,8 @@ def faculty_dashboard(user: User) -> dict:
     )
 
     requests = (
-        StudentRequest.query.filter(
+        StudentRequest.query.options(joinedload(StudentRequest.student))
+        .filter(
             StudentRequest.student_id.in_(scoped or [-1]),
             StudentRequest.status.in_(["open", "in_progress"]),
         )
@@ -1101,7 +1210,8 @@ def faculty_dashboard(user: User) -> dict:
     )
 
     recent = (
-        PointLedger.query.filter(PointLedger.student_id.in_(scoped or [-1]))
+        PointLedger.query.options(joinedload(PointLedger.student))
+        .filter(PointLedger.student_id.in_(scoped or [-1]))
         .order_by(PointLedger.created_at.desc())
         .limit(6)
         .all()
@@ -1123,11 +1233,9 @@ def faculty_dashboard(user: User) -> dict:
                 "code": d.code,
                 "name": d.name,
                 "color": d.color,
-                "students": sum(1 for s in scoped if StudentDomainEnrollment.query.filter_by(
-                    student_id=s, domain_id=d.id, is_active=True
-                ).first()),
-                "published_days": d.published_days_count,
-                "assessments": d.assessments.count(),
+                "students": int(enrolled_counts.get(d.id, 0)),
+                "published_days": int(pub_day_counts.get(d.id, 0)),
+                "assessments": int(assessment_counts.get(d.id, 0)),
             }
             for d in domains
         ],
