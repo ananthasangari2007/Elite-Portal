@@ -320,3 +320,24 @@ class SystemSetting(db.Model):
     updated_at = db.Column(db.DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
 
     updater = db.relationship("User", foreign_keys=[updated_by])
+
+
+class StoredFile(db.Model):
+    """Persistent storage metadata for uploaded files (Cloudinary or local fallback)."""
+    __tablename__ = "stored_file"
+
+    id = db.Column(db.Integer, primary_key=True)
+    file_key = db.Column(db.String(500), unique=True, nullable=False, index=True)
+    asset_id = db.Column(db.String(120), index=True)
+    public_id = db.Column(db.String(500), index=True)
+    resource_type = db.Column(db.String(30), nullable=False, default="raw")
+    delivery_type = db.Column(db.String(30), nullable=False, default="authenticated")
+    original_filename = db.Column(db.String(255), nullable=False)
+    file_format = db.Column(db.String(30))
+    file_size = db.Column(db.BigInteger, default=0, nullable=False)
+    content_type = db.Column(db.String(120))
+    storage_provider = db.Column(db.String(30), nullable=False, default="cloudinary")
+    uploaded_by = db.Column(db.Integer, db.ForeignKey("user.id"), nullable=True, index=True)
+    created_at = db.Column(db.DateTime, default=datetime.utcnow, nullable=False)
+
+    uploader = db.relationship("User", foreign_keys=[uploaded_by])

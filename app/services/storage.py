@@ -1,4 +1,4 @@
-"""Durable file storage: Cloudflare R2 (S3-compatible) with a local dev fallback.
+"""Durable file storage: Cloudinary (authenticated/private delivery) with local dev fallback.
 
 Framework-agnostic: ``save_file`` accepts a Starlette/FastAPI ``UploadFile`` (or any
 object exposing ``filename`` + ``file``/``stream`` and an optional content type).
@@ -9,6 +9,7 @@ import logging
 import mimetypes
 import os
 import re
+import time
 import unicodedata
 from pathlib import Path
 from uuid import uuid4
@@ -25,6 +26,11 @@ ALLOWED_EXTENSIONS = {
     "mp4", "webm", "mov", "m4v", "ogg", "mp3",
 }
 
+IMAGE_EXTENSIONS = {"png", "jpg", "jpeg", "gif", "webp"}
+VIDEO_EXTENSIONS = {"mp4", "webm", "mov", "m4v"}
+DEFAULT_SIGNED_URL_TTL_SECONDS = 30 * 24 * 3600  # 30 days
+MAX_RAW_UPLOAD_BYTES = 10 * 1024 * 1024  # 10 MB Cloudinary Free plan raw limit
+
 _FILENAME_STRIP = re.compile(r"[^A-Za-z0-9_.-]")
 _WINDOWS_RESERVED = {
     "CON", "AUX", "COM1", "COM2", "COM3", "COM4", "LPT1", "LPT2", "LPT3", "PRN", "NUL",
@@ -32,13 +38,13 @@ _WINDOWS_RESERVED = {
 
 
 class StorageError(RuntimeError):
-    """Raised when the storage backend fails to persist a file."""
+    """Raised when the storage backend fails to persist or retrieve a file."""
 
 
 def secure_filename(filename: str) -> str:
     """Equivalent of werkzeug.utils.secure_filename (no Flask/Werkzeug dependency)."""
     filename = unicodedata.normalize("NFKD", filename or "").encode("ascii", "ignore").decode("ascii")
-    for sep in (os.sep, os.path.altsep):
+    for sep in (os.sep, os.altsep):
         if sep:
             filename = filename.replace(sep, " ")
     filename = str(_FILENAME_STRIP.sub("", "_".join(filename.split()))).strip("._")
@@ -48,25 +54,93 @@ def secure_filename(filename: str) -> str:
 
 
 def _cfg(key: str, default=None):
+    env_val = os.getenv(key)
+    if env_val is not None:
+        return env_val
     return getattr(Config, key, default)
 
 
-def r2_configured() -> bool:
-    return bool(_cfg("R2_ENDPOINT_URL") and _cfg("R2_ACCESS_KEY_ID") and _cfg("R2_SECRET_ACCESS_KEY"))
-
-
-def _client():
-    import boto3
-    from botocore.config import Config as BotoConfig
-
-    return boto3.client(
-        "s3",
-        endpoint_url=_cfg("R2_ENDPOINT_URL"),
-        aws_access_key_id=_cfg("R2_ACCESS_KEY_ID"),
-        aws_secret_access_key=_cfg("R2_SECRET_ACCESS_KEY"),
-        config=BotoConfig(signature_version="s3v4", connect_timeout=10, read_timeout=60, retries={"max_attempts": 3}),
-        region_name="auto",
+def _cloudinary_creds() -> tuple[str, str, str]:
+    return (
+        str(_cfg("CLOUDINARY_CLOUD_NAME", "") or "").strip(),
+        str(_cfg("CLOUDINARY_API_KEY", "") or "").strip(),
+        str(_cfg("CLOUDINARY_API_SECRET", "") or "").strip(),
     )
+
+
+def cloudinary_configured() -> bool:
+    cloud_name, api_key, api_secret = _cloudinary_creds()
+    return bool(cloud_name and api_key and api_secret)
+
+
+def _resource_type(key_or_name: str) -> str:
+    ext = Path(key_or_name).suffix.lstrip(".").lower()
+    if ext in IMAGE_EXTENSIONS:
+        return "image"
+    if ext in VIDEO_EXTENSIONS:
+        return "video"
+    return "raw"
+
+
+def _delivery_type(key: str, resource_type: str | None = None) -> str:
+    if key.startswith("avatars/"):
+        return "upload"
+    rtype = resource_type or _resource_type(key)
+    if rtype == "raw":
+        return "private"
+    return "authenticated"
+
+
+def _cloudinary_ids(key: str) -> tuple[str, str, str, str]:
+    """Return (public_id, format_str, resource_type, delivery_type) for a storage key."""
+    base_folder = str(_cfg("CLOUDINARY_BASE_FOLDER", "elite-portal") or "elite-portal").strip("/")
+    clean_key = key.lstrip("/")
+    rtype = _resource_type(clean_key)
+    dtype = _delivery_type(clean_key, rtype)
+    ext = Path(clean_key).suffix.lstrip(".").lower()
+    if rtype == "raw":
+        public_id = f"{base_folder}/{clean_key}" if base_folder else clean_key
+        fmt = ""
+    else:
+        stem = clean_key[: -len(ext) - 1] if ext else clean_key
+        public_id = f"{base_folder}/{stem}" if base_folder else stem
+        fmt = ext
+    return public_id, fmt, rtype, dtype
+
+
+def _stored_file_record(key: str):
+    try:
+        from app.models.platform import StoredFile
+
+        return StoredFile.query.filter_by(file_key=key).first()
+    except Exception:
+        return None
+
+
+def _persist_stored_file(meta: dict, uploaded_by: int | None) -> None:
+    try:
+        from app import db
+        from app.models.platform import StoredFile
+
+        existing = StoredFile.query.filter_by(file_key=meta["file_key"]).first()
+        if existing is None:
+            row = StoredFile(
+                file_key=meta["file_key"],
+                asset_id=meta.get("asset_id"),
+                public_id=meta.get("public_id"),
+                resource_type=meta.get("resource_type", "raw"),
+                delivery_type=meta.get("delivery_type", "authenticated"),
+                original_filename=meta.get("file_name", ""),
+                file_format=meta.get("file_format"),
+                file_size=int(meta.get("file_size") or 0),
+                content_type=meta.get("file_type"),
+                storage_provider=meta.get("storage", "cloudinary"),
+                uploaded_by=uploaded_by,
+            )
+            db.session.add(row)
+            db.session.flush()
+    except Exception:
+        _logger.debug("Skipping StoredFile persistence outside active DB session", exc_info=True)
 
 
 def _local_root() -> Path:
@@ -109,18 +183,22 @@ def validate_upload(upload, max_bytes: int | None = None, allowed: set[str] | No
     extension = safe_name.rsplit(".", 1)[-1].lower() if "." in safe_name else ""
     if extension not in (allowed or ALLOWED_EXTENSIONS):
         raise ValueError(f"File type '.{extension}' is not allowed.")
-    if max_bytes is not None:
+    effective_max = max_bytes
+    if _resource_type(safe_name) == "raw":
+        effective_max = min(effective_max, MAX_RAW_UPLOAD_BYTES) if effective_max is not None else MAX_RAW_UPLOAD_BYTES
+    if effective_max is not None:
         size = upload_size(upload)
         if size <= 0:
             raise ValueError("The uploaded file is empty.")
-        if size > max_bytes:
-            raise ValueError(f"Files must be {max_bytes // (1024 * 1024)} MB or smaller.")
+        if size > effective_max:
+            raise ValueError(f"Files must be {max(1, effective_max // (1024 * 1024))} MB or smaller.")
     return safe_name, extension
 
 
-def save_file(upload, folder: str = "general") -> dict:
+def save_file(upload, folder: str = "general", uploaded_by: int | None = None) -> dict:
     """Persist an upload. Raises ValueError for invalid input, StorageError if the backend fails."""
-    safe_name, _ = validate_upload(upload)
+    max_bytes = int(_cfg("MAX_UPLOAD_BYTES", MAX_RAW_UPLOAD_BYTES))
+    safe_name, ext = validate_upload(upload, max_bytes=max_bytes)
     folder = secure_filename(folder or "general") or "general"
     key = f"{folder}/{uuid4().hex}_{safe_name}"
     content_type = _content_type(upload, safe_name)
@@ -129,16 +207,38 @@ def save_file(upload, folder: str = "general") -> dict:
         raise ValueError("No file was provided.")
     fh.seek(0)
 
-    if r2_configured():
+    public_id, _fmt, rtype, dtype = _cloudinary_ids(key)
+    asset_id = None
+    file_format = ext
+
+    if cloudinary_configured():
+        import cloudinary.uploader
+
+        cloud_name, api_key, api_secret = _cloudinary_creds()
+        size = upload_size(upload)
         try:
-            client = _client()
-            bucket = _cfg("R2_BUCKET_NAME")
-            size = upload_size(upload)
-            client.upload_fileobj(fh, bucket, key, ExtraArgs={"ContentType": content_type})
-            storage = "r2"
-        except Exception as exc:  # network / credentials / quota
-            _logger.exception("R2 upload failed for key %s", key)
+            fh.seek(0)
+            res = cloudinary.uploader.upload(
+                fh,
+                public_id=public_id,
+                resource_type=rtype,
+                type=dtype,
+                overwrite=False,
+                use_filename=False,
+                cloud_name=cloud_name,
+                api_key=api_key,
+                api_secret=api_secret,
+            )
+            size = int(res.get("bytes") or size)
+            asset_id = res.get("asset_id")
+            public_id = res.get("public_id") or public_id
+            file_format = res.get("format") or ext
+            storage = "cloudinary"
+        except Exception as exc:
+            _logger.exception("Cloudinary upload failed for key %s", key)
             raise StorageError("The file could not be stored. Please try again.") from exc
+    elif getattr(Config, "is_production", False):
+        raise StorageError("Cloudinary storage is not configured for production.")
     else:
         destination = _local_root() / key
         destination.parent.mkdir(parents=True, exist_ok=True)
@@ -159,44 +259,80 @@ def save_file(upload, folder: str = "general") -> dict:
         size = destination.stat().st_size
         storage = "local"
 
-    preview = file_url(key)
-    return {
+    preview = f"/api/v1/files/{key}"
+    meta = {
         "key": key,
         "file_key": key,
         "file_name": safe_name,
         "file_size": size,
         "file_type": content_type,
         "storage": storage,
+        "asset_id": asset_id,
+        "public_id": public_id if storage == "cloudinary" else None,
+        "resource_type": rtype,
+        "delivery_type": dtype,
+        "file_format": file_format,
         "url": preview,
         "preview_url": preview,
     }
+    _persist_stored_file(meta, uploaded_by=uploaded_by)
+    return meta
+
+
+def _current_epoch() -> int:
+    return int(time.time())
 
 
 def file_url(
     key: str,
-    expires: int = 3600,
+    expires: int = DEFAULT_SIGNED_URL_TTL_SECONDS,
     download: bool = False,
     download_name: str | None = None,
 ) -> str | None:
+    """Return a time-limited signed Cloudinary URL (default 30 days) or local API path."""
     if not key:
         return None
-    if r2_configured():
+    if cloudinary_configured():
+        import cloudinary.utils
+
+        cloud_name, api_key, api_secret = _cloudinary_creds()
+        rec = _stored_file_record(key)
+        if rec and rec.public_id:
+            public_id = rec.public_id
+            rtype = rec.resource_type or _resource_type(key)
+            dtype = rec.delivery_type or _delivery_type(key, rtype)
+            fmt = "" if rtype == "raw" else (rec.file_format or Path(key).suffix.lstrip(".").lower())
+        else:
+            public_id, fmt, rtype, dtype = _cloudinary_ids(key)
         try:
-            params: dict[str, str] = {"Bucket": _cfg("R2_BUCKET_NAME"), "Key": key}
-            clean_name = secure_filename(download_name or Path(key).name) or "file"
-            disposition = "attachment" if download else "inline"
-            params["ResponseContentDisposition"] = f'{disposition}; filename="{clean_name}"'
-            guessed_type = mimetypes.guess_type(clean_name)[0]
-            if guessed_type:
-                params["ResponseContentType"] = guessed_type
-            return _client().generate_presigned_url(
-                "get_object",
-                Params=params,
-                ExpiresIn=expires,
+            if dtype in ("authenticated", "private") or download:
+                return cloudinary.utils.private_download_url(
+                    public_id,
+                    fmt,
+                    resource_type=rtype,
+                    type=dtype,
+                    attachment=download,
+                    expires_at=_current_epoch() + int(expires),
+                    cloud_name=cloud_name,
+                    api_key=api_key,
+                    api_secret=api_secret,
+                )
+            signed_url, _ = cloudinary.utils.cloudinary_url(
+                public_id,
+                resource_type=rtype,
+                type=dtype,
+                format=fmt or None,
+                sign_url=True,
+                secure=True,
+                cloud_name=cloud_name,
+                api_secret=api_secret,
             )
+            return signed_url
         except Exception:
-            _logger.exception("Could not sign R2 URL")
+            _logger.exception("Could not sign Cloudinary URL for key %s", key)
             return None
+    if getattr(Config, "is_production", False):
+        return None
     base = f"/api/v1/files/{key}"
     return f"{base}?download=1" if download else base
 
@@ -219,12 +355,39 @@ def local_exists(key: str) -> bool:
 
 
 def delete_file(key: str):
-    if r2_configured():
-        try:
-            _client().delete_object(Bucket=_cfg("R2_BUCKET_NAME"), Key=key)
-        except Exception:
-            _logger.exception("Could not delete R2 object %s", key)
+    if not key:
         return
+    rec = _stored_file_record(key)
+    if cloudinary_configured():
+        import cloudinary.uploader
+
+        cloud_name, api_key, api_secret = _cloudinary_creds()
+        if rec and rec.public_id:
+            public_id = rec.public_id
+            rtype = rec.resource_type or _resource_type(key)
+            dtype = rec.delivery_type or _delivery_type(key, rtype)
+        else:
+            public_id, _fmt, rtype, dtype = _cloudinary_ids(key)
+        try:
+            cloudinary.uploader.destroy(
+                public_id,
+                resource_type=rtype,
+                type=dtype,
+                invalidate=True,
+                cloud_name=cloud_name,
+                api_key=api_key,
+                api_secret=api_secret,
+            )
+        except Exception:
+            _logger.exception("Could not delete Cloudinary object %s", key)
+    if rec is not None:
+        try:
+            from app import db
+            from app.models.platform import StoredFile
+
+            db.session.query(StoredFile).filter_by(file_key=key).delete(synchronize_session=False)
+        except Exception:
+            _logger.debug("Could not delete StoredFile row for key %s", key, exc_info=True)
     try:
         os.remove(read_local(key))
     except (ValueError, FileNotFoundError, OSError):

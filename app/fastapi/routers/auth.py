@@ -545,7 +545,7 @@ def upload_avatar(request: Request, file: UploadFile = File(...)):
 
     try:
         validate_upload(file, max_bytes=AVATAR_MAX_BYTES, allowed={"png", "jpg", "jpeg", "webp", "gif"})
-        meta = save_file(file, folder="avatars")
+        meta = save_file(file, folder="avatars", uploaded_by=user.id)
     except ValueError as exc:
         raise ApiError(str(exc), 400, "invalid_file") from exc
     except StorageError as exc:

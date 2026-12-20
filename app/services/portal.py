@@ -1332,7 +1332,9 @@ def admin_dashboard() -> dict:
         ],
         "system_status": {
             "database": "operational",
-            "storage": "r2" if _get_cfg("R2_BUCKET_NAME") and _get_cfg("R2_ENDPOINT_URL") else "local-fallback",
+            "storage": "cloudinary"
+            if _get_cfg("CLOUDINARY_CLOUD_NAME") and _get_cfg("CLOUDINARY_API_KEY") and _get_cfg("CLOUDINARY_API_SECRET")
+            else "local-fallback",
             "email": "configured" if _get_cfg("MAIL_SERVER") else "not-configured",
             "timezone": _get_cfg("INSTITUTION_TIMEZONE", "Asia/Kolkata"),
         },
