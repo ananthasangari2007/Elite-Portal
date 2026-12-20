@@ -74,6 +74,7 @@ export default function AssessmentBuilder() {
     shuffle_questions: true,
     show_results_after: "submission",
     show_correct_answers: true,
+    require_otp: false,
     scheduled_start: "",
     scheduled_end: "",
     instructions: "",
@@ -300,6 +301,7 @@ export default function AssessmentBuilder() {
         shuffle_questions: form.shuffle_questions,
         show_results_after: form.show_results_after,
         show_correct_answers: form.show_correct_answers,
+        require_otp: form.require_otp,
         instructions: form.instructions,
         status: form.mode === "scheduled" && form.scheduled_start ? "scheduled" : "published",
         scheduled_start: fromIstInput(form.scheduled_start),
@@ -334,6 +336,7 @@ export default function AssessmentBuilder() {
         shuffle_questions: true,
         show_results_after: "submission",
         show_correct_answers: true,
+        require_otp: false,
         scheduled_start: "",
         scheduled_end: "",
         instructions: "",
@@ -794,6 +797,23 @@ export default function AssessmentBuilder() {
                 />
               </Field>
             </div>
+          </div>
+
+          <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3.5">
+            <label className="flex cursor-pointer items-start gap-2.5 text-xs text-slate-700">
+              <input
+                type="checkbox"
+                className="mt-0.5 h-4 w-4 rounded border-slate-300 text-brand-600"
+                checked={form.require_otp}
+                onChange={(e) => setForm({ ...form, require_otp: e.target.checked })}
+              />
+              <span>
+                <span className="font-semibold text-slate-800">Enable OTP-based exam (Login &amp; Exit OTP)</span>
+                <span className="block text-[11px] text-slate-500">
+                  When enabled, students must enter a coordinator-issued Login OTP to start and an Exit OTP to finish early. Leave unchecked to allow direct entry without OTP.
+                </span>
+              </span>
+            </label>
           </div>
 
           <Field label="Student Instructions">

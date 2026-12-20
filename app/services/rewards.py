@@ -70,12 +70,8 @@ def student_rewards(student_id: int) -> dict:
     balance = points_total(student_id)
     current, nxt, to_next, percent = _tier_info(balance)
 
-    approved_tasks = int(
-        db.session.query(func.count(TaskEvidence.id))
-        .filter(TaskEvidence.student_id == student_id, TaskEvidence.status == "approved")
-        .scalar()
-        or 0
-    )
+    streak = _streak_summary(student_id)
+    approved_tasks = int(streak.get("approved_total", 0))
     attended_assessments = int(
         db.session.query(func.count(AssessmentAttempt.id))
         .filter(
@@ -86,7 +82,7 @@ def student_rewards(student_id: int) -> dict:
         .scalar()
         or 0
     )
-    best_streak = int(_streak_summary(student_id)["best_streak"])
+    best_streak = int(streak["best_streak"])
     overall_rank = student_leaderboard_ranks(student_id)["overall"]["rank"]
 
     values = {
