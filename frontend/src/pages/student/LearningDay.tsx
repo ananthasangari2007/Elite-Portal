@@ -10,6 +10,7 @@ import {
 } from "lucide-react";
 import { api } from "../../lib/api";
 import { useApi } from "../../lib/hooks";
+import { buildUrl, resolveApiAssetUrl } from "../../lib/api";
 import { formatDuration, humanize } from "../../lib/format";
 import { Badge, Card, EmptyState, PageHeader, PageLoader, ProgressBar } from "../../components/ui";
 import { useToast } from "../../components/ui/Toast";
@@ -95,7 +96,7 @@ export default function LearningDayPage() {
                           </Link>
                         ) : (
                           <a
-                            href={m.url || `/api/v1/files/${m.file_key}`}
+                            href={resolveApiAssetUrl(m.url) || buildUrl(`/files/${m.file_key}`)}
                             target="_blank"
                             rel="noreferrer"
                             className="btn-secondary !px-3 !py-1.5"
