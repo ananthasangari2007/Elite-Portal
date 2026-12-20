@@ -256,8 +256,8 @@ export const api = {
   del: <T = any>(path: string) => request<T>(path, { method: "DELETE" }),
   delete: <T = any>(path: string) => request<T>(path, { method: "DELETE" }),
   upload: <T = any>(path: string, formData: FormData) => request<T>(path, { method: "POST", formData }),
-  download: async (path: string, filename: string) => {
-    const blob = await request<Blob>(path);
+  download: async (path: string, filename: string, params?: Options["params"]) => {
+    const blob = await request<Blob>(path, { params });
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;

@@ -24,6 +24,7 @@ from app.fastapi.auth import (
 from app.fastapi.utils import json_body, ok, user_public
 from app.models.domain import Domain, DomainAssignment, StudentDomainEnrollment
 from app.models.user import PasswordResetToken, User
+from app.services.security_log import email_ref, security_event
 from app.services.firebase_auth import (
     FirebaseConfigError,
     FirebaseTokenError,
@@ -243,6 +244,7 @@ def login(payload: LoginPayload, request: Request, response: Response):
         user = User.query.filter(func.lower(User.email) == email).first()
 
     if user is None or not user.check_password(password):
+        security_event("login_failed", request, portal=portal, email_ref=email_ref(email))
         raise ApiError("Incorrect email or password. Please try again.", 401, "invalid_credentials")
 
     expected = PORTAL_ROLES[portal]
@@ -667,6 +669,7 @@ def forgot_password(payload: ForgotPasswordPayload, request: Request):
         "delivery": "email" if has_mail else "console",
     }
 
+    security_event("password_reset_requested", request, email_ref=email_ref(email), known=user is not None)
     if user is None:
         return ok(response)
 
@@ -689,7 +692,9 @@ def forgot_password(payload: ForgotPasswordPayload, request: Request):
             )
             response["delivery"] = "failed"
     else:
-        logger.warning("[DEV] Password reset link for %s: %s", email, reset_path)
+        if not getattr(Config, "is_production", False):
+            # The link is a live credential, so it must never reach production logs.
+            logger.warning("[DEV] Password reset link for %s: %s", email, reset_path)
         response["message"] = (
             "Email delivery is not configured on this server. "
             "The reset link has been written to the server log."
@@ -702,7 +707,7 @@ def forgot_password(payload: ForgotPasswordPayload, request: Request):
 
 
 @router.post("/reset-password", dependencies=[Depends(rate_limit("reset", 10, 3600))])
-def reset_password(payload: ResetPasswordPayload):
+def reset_password(payload: ResetPasswordPayload, request: Request):
     token_value = (payload.token or "").strip()
     password = payload.password or ""
 
@@ -711,16 +716,18 @@ def reset_password(payload: ResetPasswordPayload):
 
     record = PasswordResetToken.query.filter_by(token=token_value, used=False).first()
     if record is None or not record.is_valid:
+        security_event("password_reset_failed", request)
         raise ApiError("This password reset link is invalid or has expired.", 400, "invalid_token")
 
     record.user.set_password(password)
     record.user.clear_reset_token()
     record.used = True
     db.session.commit()
+    security_event("password_reset_completed", request, user_id=record.user_id)
     return ok({"message": "Password reset successfully. You can now sign in."})
 
 
-@router.post("/change-password")
+@router.post("/change-password", dependencies=[Depends(rate_limit("change_password", 10, 3600))])
 def change_password(payload: ChangePasswordPayload, user: User = Depends(get_current_user)):
     current_password = payload.current_password or ""
     new_password = payload.new_password or ""

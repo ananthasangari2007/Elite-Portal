@@ -23,6 +23,45 @@ def test_security_headers_present(client):
     assert res.headers["Cache-Control"] == "no-store"
 
 
+def test_csp_header_locks_down_framing_and_plugins(client):
+    csp = client.get("/api/v1/auth/csrf").headers["Content-Security-Policy"]
+    for directive in ("default-src 'self'", "frame-ancestors 'none'", "object-src 'none'", "base-uri 'self'", "form-action 'self'"):
+        assert directive in csp
+    # Firebase popup sign-in, Google Fonts and the sandboxed web preview must keep working.
+    for needed in ("https://apis.google.com", "https://fonts.googleapis.com", "https://fonts.gstatic.com", "blob:"):
+        assert needed in csp
+
+
+def test_csp_skipped_for_api_docs(client):
+    res = client.get("/api/docs")
+    assert res.status_code == 200
+    assert "Content-Security-Policy" not in res.headers
+
+
+def test_hsts_only_in_production(client, monkeypatch):
+    from config import Config
+
+    monkeypatch.setattr(Config, "is_production", False)
+    assert "Strict-Transport-Security" not in client.get("/api/v1/auth/csrf").headers
+    monkeypatch.setattr(Config, "is_production", True)
+    hsts = client.get("/api/v1/auth/csrf").headers["Strict-Transport-Security"]
+    assert "max-age=" in hsts
+
+
+def test_http_redirects_to_https_in_production(client, monkeypatch):
+    from config import Config
+
+    monkeypatch.setattr(Config, "is_production", False)
+    assert client.get("/api/v1/auth/csrf").status_code == 200
+
+    monkeypatch.setattr(Config, "is_production", True)
+    res = client.get("/api/v1/auth/csrf?x=1", follow_redirects=False)
+    assert res.status_code == 308
+    assert res.headers["location"] == "https://testserver/api/v1/auth/csrf?x=1"
+    # Platform health probes arrive over plain HTTP and must not be redirected.
+    assert client.get("/health", follow_redirects=False).status_code == 200
+
+
 def test_me_unauthenticated_returns_401_json(client):
     res = client.get("/api/v1/auth/me")
     assert res.status_code == 401
@@ -201,3 +240,28 @@ def test_coordinator_cannot_manage_other_domain(app):
         assert c.get(f"/api/v1/coordinator/domains/{other}/days").status_code == 403
         assert c.post(f"/api/v1/coordinator/domains/{other}/days", json={"title": "Intro day"}).status_code == 403
         assert c.get(f"/api/v1/coordinator/domains/{domain('DSA').id}/days").status_code == 200
+
+
+def test_unhandled_error_is_generic_with_reference_id(app, caplog):
+    from fastapi.testclient import TestClient
+
+    def boom():
+        raise RuntimeError("secret-db-password-xyz")
+
+    app.add_api_route("/api/v1/_boom", boom)
+    app.router.routes.insert(0, app.router.routes.pop())
+    with TestClient(app, raise_server_exceptions=False) as c:
+        with caplog.at_level("ERROR"):
+            res = c.get("/api/v1/_boom")
+    assert res.status_code == 500
+    err = res.json()["error"]
+    ref = err["request_id"]
+    assert ref and res.headers["X-Request-ID"] == ref
+    assert ref in err["message"]
+    assert "secret-db-password-xyz" not in res.text and "Traceback" not in res.text
+    # full details stay in the server log, tagged with the same reference
+    assert any(ref in r.getMessage() and r.exc_info for r in caplog.records)
+
+
+def test_app_debug_is_off(app):
+    assert app.debug is False

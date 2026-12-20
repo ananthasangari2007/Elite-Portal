@@ -1,7 +1,9 @@
 import { useState } from "react";
 import { useNavigate } from "react-router-dom";
-import { Eye, GraduationCap, Search } from "lucide-react";
+import { Copy, Download, Eye, GraduationCap, Search } from "lucide-react";
 import { useApi } from "../../lib/hooks";
+import { api } from "../../lib/api";
+import { useToast } from "../../components/ui/Toast";
 import { formatPoints } from "../../lib/format";
 import {
   Avatar,
@@ -71,6 +73,58 @@ export default function AdminStudents() {
 
   const { data, meta, loading, error, reload } = useApi<StudentRow[]>("/admin/students", params);
   const { data: domains } = useApi<any[]>("/admin/domains");
+  const { push } = useToast();
+  const [busy, setBusy] = useState<"" | "xlsx" | "names">("");
+
+  // Same filters and sort as the table, but the whole result set (no paging).
+  function exportParams() {
+    const { page: _p, per_page: _pp, ...rest } = params;
+    return rest;
+  }
+
+  async function exportExcel() {
+    setBusy("xlsx");
+    try {
+      const day = new Date().toISOString().slice(0, 10);
+      await api.download("/admin/students/export", `students_${sort}_${day}.xlsx`, exportParams());
+      push("Excel export downloaded.", "success");
+    } catch (err: any) {
+      push(err?.message || "Export failed. Try again.", "error");
+    } finally {
+      setBusy("");
+    }
+  }
+
+  async function copyNames() {
+    setBusy("names");
+    try {
+      const names: string[] = await api.get("/admin/students/export", { ...exportParams(), format: "names" });
+      if (!names.length) {
+        push("No students to copy.", "info");
+        return;
+      }
+      const text = names.join("\n");
+      try {
+        await navigator.clipboard.writeText(text);
+      } catch {
+        // Clipboard API needs https or focus; fall back to a hidden textarea.
+        const ta = document.createElement("textarea");
+        ta.value = text;
+        ta.style.position = "fixed";
+        ta.style.opacity = "0";
+        document.body.appendChild(ta);
+        ta.select();
+        const ok = document.execCommand("copy");
+        document.body.removeChild(ta);
+        if (!ok) throw new Error("Copy blocked by the browser.");
+      }
+      push(`Copied ${names.length} student name${names.length === 1 ? "" : "s"}.`, "success");
+    } catch (err: any) {
+      push(err?.message || "Could not copy names.", "error");
+    } finally {
+      setBusy("");
+    }
+  }
 
   function resetPage(setter: () => void) {
     setPage(1);
@@ -84,6 +138,16 @@ export default function AdminStudents() {
       <PageHeader
         title="Students"
         subtitle="Directory of all enrolled students, points, domain allocations, and assessment attendance."
+        actions={
+          <>
+            <button type="button" className="btn-secondary" onClick={copyNames} disabled={!!busy}>
+              <Copy className="h-4 w-4" /> {busy === "names" ? "Copying..." : "Copy names"}
+            </button>
+            <button type="button" className="btn-primary" onClick={exportExcel} disabled={!!busy}>
+              <Download className="h-4 w-4" /> {busy === "xlsx" ? "Exporting..." : "Export to Excel"}
+            </button>
+          </>
+        }
       />
 
       <Card className="mb-4">
