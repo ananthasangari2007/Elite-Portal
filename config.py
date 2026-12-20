@@ -73,19 +73,18 @@ class Config:
         if origin.strip()
     ]
     UPLOAD_FOLDER = os.getenv("UPLOAD_FOLDER", str(BASE_DIR / "instance" / "uploads"))
-    MAX_UPLOAD_BYTES = int(os.getenv("MAX_UPLOAD_BYTES", str(25 * 1024 * 1024)))
+    MAX_UPLOAD_BYTES = int(os.getenv("MAX_UPLOAD_BYTES", str(10 * 1024 * 1024)))
 
     # Institutional settings
     INSTITUTION_NAME = os.getenv("INSTITUTION_NAME", "Francis Xavier Engineering College")
     INSTITUTION_TIMEZONE = os.getenv("INSTITUTION_TIMEZONE", "Asia/Kolkata")
     BATCH_NAME = os.getenv("BATCH_NAME", "Elite Batch 2025-2029")
 
-    # Cloudflare R2 / S3-compatible storage
-    R2_ENDPOINT_URL = os.getenv("R2_ENDPOINT_URL", "")
-    R2_ACCESS_KEY_ID = os.getenv("R2_ACCESS_KEY_ID", "")
-    R2_SECRET_ACCESS_KEY = os.getenv("R2_SECRET_ACCESS_KEY", "")
-    R2_BUCKET_NAME = os.getenv("R2_BUCKET_NAME", "elite-portal-files")
-    R2_PUBLIC_URL = os.getenv("R2_PUBLIC_URL", "")
+    # Cloudinary storage
+    CLOUDINARY_CLOUD_NAME = os.getenv("CLOUDINARY_CLOUD_NAME", "")
+    CLOUDINARY_API_KEY = os.getenv("CLOUDINARY_API_KEY", "")
+    CLOUDINARY_API_SECRET = os.getenv("CLOUDINARY_API_SECRET", "")
+    CLOUDINARY_BASE_FOLDER = os.getenv("CLOUDINARY_BASE_FOLDER", "elite-portal")
 
     # Email (for password reset)
     MAIL_SERVER = os.getenv("MAIL_SERVER", "")

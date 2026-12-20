@@ -102,13 +102,13 @@ def _database_ok() -> bool:
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     logger.info("Starting Elite Portal API (production=%s)", Config.is_production)
-    from app.services.storage import r2_configured
+    from app.services.storage import cloudinary_configured
 
-    if Config.is_production and not r2_configured():
+    if Config.is_production and not cloudinary_configured():
         logger.warning(
-            "R2 storage is not configured: uploads are written to local disk (%s), which is not "
-            "durable on most hosting platforms. Set R2_ENDPOINT_URL, R2_ACCESS_KEY_ID, "
-            "R2_SECRET_ACCESS_KEY and R2_BUCKET_NAME.",
+            "Cloudinary storage is not configured: uploads are written to local disk (%s), which is not "
+            "durable on most hosting platforms. Set CLOUDINARY_CLOUD_NAME, CLOUDINARY_API_KEY "
+            "and CLOUDINARY_API_SECRET.",
             Config.UPLOAD_FOLDER,
         )
     try:

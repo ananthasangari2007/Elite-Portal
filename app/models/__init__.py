@@ -44,6 +44,7 @@ from app.models.platform import (
     AuditLog,
     SystemSetting,
     GradingHistory,
+    StoredFile,
 )
 from app.models.practice import (
     PracticeQuestion,
@@ -66,6 +67,24 @@ __all__ = [
     "EliteTask", "TaskEvidence", "PointLedger", "PointAdjustmentRequest",
     "Appeal", "StudentRequest", "RequestMessage",
     "Announcement", "Notification", "AuditLog", "SystemSetting",
-    "GradingHistory",
+    "GradingHistory", "StoredFile",
     "PracticeQuestion", "PracticeTestCase", "PracticeSubmission",
 ]
+
+
+def _cleanup_deleted_asset(mapper, connection, target):
+    file_key = getattr(target, "file_key", None)
+    if not file_key:
+        return
+    try:
+        from app.services.storage import delete_file
+
+        delete_file(file_key)
+    except Exception:
+        pass
+
+
+from sqlalchemy import event as _sa_event  # noqa: E402
+
+_sa_event.listen(TaskEvidence, "after_delete", _cleanup_deleted_asset)
+_sa_event.listen(LearningMaterial, "after_delete", _cleanup_deleted_asset)
