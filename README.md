@@ -7,7 +7,7 @@ Elite Batch learning, assessment, daily-task and points portal for Francis Xavie
 - Backend: FastAPI + Uvicorn (ASGI), SQLAlchemy 2, Alembic migrations
 - Database: PostgreSQL (Neon) in production; SQLite only for local development and tests
 - Frontend: React 18 + Vite + TypeScript + Tailwind (`frontend/`)
-- File storage: Cloudflare R2 (S3-compatible); local disk fallback for development only
+- File storage: Cloudinary (authenticated/private delivery with 30-day signed URLs); local disk fallback for development only
 
 ## Local setup
 
@@ -65,21 +65,34 @@ cd frontend; npm run build    # type check + production build
 - `GET /health` (and `/api/v1/health`): liveness plus database status
 - `GET /ready` (and `/api/v1/ready`): 200 when the database is reachable, 503 otherwise
 
-## Deployment (Render)
+## Deployment (Separate Vercel Frontend + Render Backend)
 
-`render.yaml` defines the service:
+### 1. Backend (Render)
+
+`render.yaml` defines the FastAPI service:
 
 - Build: `pip install -r requirements.txt`
 - Pre-deploy: `python -m app.cli db-upgrade`
 - Start: `uvicorn main:app --host 0.0.0.0 --port $PORT --proxy-headers --forwarded-allow-ips "*"`
-- Health check: `/ready`
+- Health check: `/ready` (and `/api/v1/health` for uptime pingers)
 
 Required environment variables: `APP_ENV=production`, `SECRET_KEY`, `DATABASE_URL`
-(with `sslmode=require`), `CORS_ORIGINS` / `FRONTEND_URL`, and the `R2_*` keys for durable uploads.
-Optional: `MAIL_*` (password reset email) and `ROSTER_*` (approved-student roster). See `.env.example`.
+(Neon PostgreSQL `-pooler` URL with `sslmode=require`), `CORS_ORIGINS` / `FRONTEND_URL` (your Vercel origin),
+`SESSION_COOKIE_SAMESITE=none` (for cross-site HTTPS cookies), `CLOUDINARY_CLOUD_NAME`, `CLOUDINARY_API_KEY`,
+`CLOUDINARY_API_SECRET`, and Firebase Admin credentials (`FIREBASE_PROJECT_ID` + service account).
+Optional: `CLOUDINARY_BASE_FOLDER`, `MAX_UPLOAD_BYTES` (10 MB default), `MAIL_*`, and `ROSTER_*`. See `.env.example`.
 
-The frontend is built with `VITE_API_URL` pointing at the API (`/api/v1` when served from the same origin).
-If the frontend is on a different site than the API, set `SESSION_COOKIE_SAMESITE=none` (HTTPS required).
+### 2. Frontend (Vercel)
+
+Deploy `frontend/` as a separate Vite project on Vercel (`frontend/vercel.json` provides the SPA rewrite to `/index.html`):
+
+- Root Directory: `frontend`
+- Build Command: `npm run build`
+- Output Directory: `dist`
+- Required Environment Variables on Vercel:
+  - `VITE_API_URL=https://<your-render-service>.onrender.com/api/v1`
+  - `VITE_FIREBASE_API_KEY`, `VITE_FIREBASE_AUTH_DOMAIN`, `VITE_FIREBASE_PROJECT_ID`, `VITE_FIREBASE_STORAGE_BUCKET`, `VITE_FIREBASE_MESSAGING_SENDER_ID`, `VITE_FIREBASE_APP_ID` (and optional `VITE_FIREBASE_MEASUREMENT_ID`)
+- Never set `CLOUDINARY_API_SECRET`, `DATABASE_URL`, `SECRET_KEY`, or Firebase Admin private keys in Vercel.
 
 ## Approved-student roster (optional)
 

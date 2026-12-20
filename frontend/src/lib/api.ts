@@ -1,4 +1,9 @@
-export const API_BASE = (import.meta.env.VITE_API_URL as string | undefined) || "/api/v1";
+const RAW_API_URL = (import.meta.env.VITE_API_URL as string | undefined)?.trim().replace(/\/+$/, "");
+export const API_BASE = RAW_API_URL
+  ? (RAW_API_URL.startsWith("http://") || RAW_API_URL.startsWith("https://")) && !RAW_API_URL.endsWith("/api/v1")
+    ? `${RAW_API_URL}/api/v1`
+    : RAW_API_URL
+  : "/api/v1";
 
 const DEFAULT_TIMEOUT_MS = 30_000;
 const UPLOAD_TIMEOUT_MS = 180_000;
@@ -88,6 +93,15 @@ export function buildUrl(path: string, params?: Options["params"]): string {
     });
   }
   return absolute ? url.toString() : url.pathname + url.search;
+}
+
+export function resolveApiAssetUrl(urlOrPath?: string | null): string | undefined {
+  if (!urlOrPath) return undefined;
+  const trimmed = urlOrPath.trim();
+  if (trimmed.startsWith("/api/v1/")) {
+    return buildUrl(trimmed.slice("/api/v1".length));
+  }
+  return trimmed;
 }
 
 function authHeaders(): Record<string, string> {

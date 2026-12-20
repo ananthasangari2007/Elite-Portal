@@ -1,4 +1,5 @@
 import clsx from "clsx";
+import { resolveApiAssetUrl } from "../../lib/api";
 import { AlertTriangle, ChevronLeft, ChevronRight, Inbox, Loader2, X } from "lucide-react";
 import { useEffect, useState, type ReactNode } from "react";
 import { humanize, initials, type Tone } from "../../lib/format";
@@ -93,14 +94,15 @@ export function StatusBadge({ status, label }: { status?: string | null; label?:
 
 export function Avatar({ name, src, size = 40 }: { name?: string | null; src?: string | null; size?: number }) {
   const [imgFailed, setImgFailed] = useState(false);
+  const resolvedSrc = resolveApiAssetUrl(src);
 
   useEffect(() => {
     setImgFailed(false);
-  }, [src]);
+  }, [resolvedSrc]);
 
-  return src && !imgFailed ? (
+  return resolvedSrc && !imgFailed ? (
     <img
-      src={src}
+      src={resolvedSrc}
       alt={name || "avatar"}
       onError={() => setImgFailed(true)}
       className="rounded-full object-cover shrink-0"
