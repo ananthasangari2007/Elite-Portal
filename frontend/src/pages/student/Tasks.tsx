@@ -222,6 +222,15 @@ function TaskDetailModal({ task, onClose, onSubmit }: { task: any; onClose: () =
           {task.submission?.reviewer_feedback && (
             <p className="mt-1 text-slate-600">{task.submission.reviewer_feedback}</p>
           )}
+          {!task.can_submit && !task.submitted_today && (
+            <p className="mt-2 text-amber-700 font-medium">
+              {task.publish_at && new Date(task.publish_at).getTime() > Date.now()
+                ? `Submissions open on ${formatDateTime(task.publish_at)}.`
+                : task.due_date && new Date(task.due_date).getTime() < Date.now()
+                ? `Deadline passed on ${formatDateTime(task.due_date)}.`
+                : "This task is currently closed for submissions."}
+            </p>
+          )}
         </div>
       </div>
     </Modal>

@@ -32,9 +32,11 @@ class Config:
 
     _db_url = normalize_database_url(os.getenv("DATABASE_URL"))
     if _db_url:
+        if is_production and _db_url.startswith("sqlite"):
+            raise RuntimeError("SQLite fallback is disabled in staging/production; DATABASE_URL must be PostgreSQL")
         SQLALCHEMY_DATABASE_URI = _db_url
     elif is_production:
-        raise RuntimeError("DATABASE_URL must be set to a PostgreSQL URL in production")
+        raise RuntimeError("DATABASE_URL must be set to a PostgreSQL URL in staging/production")
     else:
         SQLALCHEMY_DATABASE_URI = f"sqlite:///{BASE_DIR / 'instance' / 'elite_portal.sqlite3'}"
 
@@ -45,8 +47,8 @@ class Config:
         else {
             "pool_size": 10,
             "max_overflow": 20,
-            "pool_recycle": 300,
-            "pool_pre_ping": True,
+            "pool_recycle": 280,
+            "pool_pre_ping": False,
             "pool_timeout": 30,
         }
     )
