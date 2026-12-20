@@ -97,11 +97,33 @@ def seed_domains():
 
 
 def seed_admin_user():
-    from app.models import User
+    from app.models import Domain, DomainAssignment, User
 
     email = "admin@elite.edu"
     if User.query.filter_by(email=email).first() is None:
         user = User(name="System Administrator", email=email, role="admin", profile_completed=True)
         user.set_password(get_initial_admin_password())
         db.session.add(user)
+
+    coord_email = "assessment@elite.edu"
+    coord = User.query.filter_by(email=coord_email).first()
+    if coord is None:
+        coord = User(
+            name="Assessment Coordinator",
+            email=coord_email,
+            role="coordinator",
+            approval_status="approved",
+            is_active_account=True,
+            profile_completed=True,
+        )
+        coord.set_password(os.getenv("ASSESSMENT_COORDINATOR_PASSWORD") or "Assessment@123")
+        db.session.add(coord)
+        db.session.flush()
+    for dom in Domain.query.filter_by(is_active=True).all():
+        exists = DomainAssignment.query.filter_by(
+            user_id=coord.id, domain_id=dom.id, assignment_type="coordinator"
+        ).first()
+        if exists is None:
+            db.session.add(DomainAssignment(user_id=coord.id, domain_id=dom.id, assignment_type="coordinator"))
+
     db.session.commit()

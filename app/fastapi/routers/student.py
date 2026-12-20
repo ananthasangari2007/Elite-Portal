@@ -11,8 +11,9 @@ from typing import Any, List, Optional
 
 from fastapi import APIRouter, Depends, Query, Request
 from pydantic import BaseModel
-from sqlalchemy import or_
+from sqlalchemy import func, or_
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
+from sqlalchemy.orm import joinedload
 
 from app import db
 from app.fastapi.auth import ApiError, get_current_user, require_roles
@@ -255,19 +256,28 @@ def _attempt_payload(attempt: AssessmentAttempt, resumed: bool = False):
     }
 
 
-def _student_assessment_access(assessment: Assessment, student_id: int):
+def _student_assessment_access(
+    assessment: Assessment,
+    student_id: int,
+    *,
+    completed_count: Optional[int] = None,
+    auths: Optional[list] = None,
+    has_missing_levels: Optional[bool] = None,
+):
     now = now_utc()
-    completed_count = AssessmentAttempt.query.filter(
-        AssessmentAttempt.student_id == student_id,
-        AssessmentAttempt.assessment_id == assessment.id,
-        AssessmentAttempt.status != "in_progress",
-    ).count()
+    if completed_count is None:
+        completed_count = AssessmentAttempt.query.filter(
+            AssessmentAttempt.student_id == student_id,
+            AssessmentAttempt.assessment_id == assessment.id,
+            AssessmentAttempt.status != "in_progress",
+        ).count()
 
-    auths = AssessmentAuthorization.query.filter(
-        AssessmentAuthorization.assessment_id == assessment.id,
-        AssessmentAuthorization.is_active == True,
-        (AssessmentAuthorization.student_id == student_id) | (AssessmentAuthorization.student_id.is_(None)),
-    ).all()
+    if auths is None:
+        auths = AssessmentAuthorization.query.filter(
+            AssessmentAuthorization.assessment_id == assessment.id,
+            AssessmentAuthorization.is_active == True,
+            (AssessmentAuthorization.student_id == student_id) | (AssessmentAuthorization.student_id.is_(None)),
+        ).all()
     active_auths = [a for a in auths if not a.valid_until or a.valid_until >= now]
 
     has_student_unlock = any(a.authorization_type == "student_unlock" and a.student_id == student_id for a in active_auths)
@@ -277,13 +287,16 @@ def _student_assessment_access(assessment: Assessment, student_id: int):
     total_allowed_attempts = assessment.max_attempts + extra_attempts
     attempts_remaining = max(total_allowed_attempts - completed_count, 0)
 
+    if has_missing_levels is None:
+        has_missing_levels = bool(missing_levels(student_id, assessment)) if assessment.required_level_ids else False
+
     lock_reason = None
     # "scheduled" is a published assessment with a window; "closed" opens only on unlock/proctor reopen.
     if assessment.status == "closed" and not has_student_unlock and not has_proctor_open:
         lock_reason = "not_published"
     elif assessment.status not in ("published", "scheduled", "closed") and not has_proctor_open:
         lock_reason = "not_published"
-    elif missing_levels(student_id, assessment) and not has_proctor_open:
+    elif has_missing_levels and not has_proctor_open:
         lock_reason = "levels_not_cleared"
     elif assessment.scheduled_start and now < assessment.scheduled_start and not has_student_unlock and not has_proctor_open:
         lock_reason = "scheduled_countdown"
@@ -371,9 +384,18 @@ def update_my_settings(payload: dict[str, Any], user: User = Depends(require_rol
 
 @router.get("/domains")
 def list_domains(user: User = Depends(get_current_user)):
-    domains = Domain.query.filter_by(is_active=True).order_by(Domain.is_compulsory.desc(), Domain.name).all()
+    from app.services.cache import cached
+
+    domain_dicts = cached(
+        ("domains_active",),
+        60.0,
+        lambda: [
+            domain_public(d)
+            for d in Domain.query.filter_by(is_active=True).order_by(Domain.is_compulsory.desc(), Domain.name).all()
+        ],
+    )
     enrolled = set(enrolled_domain_ids(user.id)) if user.role == "student" else set()
-    return ok([{**domain_public(d), "enrolled": d.id in enrolled} for d in domains])
+    return ok([{**d, "enrolled": d["id"] in enrolled} for d in domain_dicts])
 
 
 def _enrolled_domain_items(student_id: int, domains: list[Domain]) -> list[dict]:
@@ -714,7 +736,10 @@ def assessments(
 ):
     domain_ids = enrolled_domain_ids(user.id)
     now = now_utc()
-    query = Assessment.query.filter(
+    query = Assessment.query.options(
+        joinedload(Assessment.domain),
+        joinedload(Assessment.learning_day),
+    ).filter(
         Assessment.domain_id.in_(domain_ids or [-1]),
         Assessment.status.in_(["published", "scheduled", "closed"]),
     )
@@ -723,8 +748,14 @@ def assessments(
         query = query.filter(Assessment.domain_id == domain_id)
 
     rows = query.order_by(Assessment.scheduled_start.asc().nulls_last(), Assessment.created_at.desc()).all()
+    assessment_ids = [a.id for a in rows]
+
     attempts = (
-        AssessmentAttempt.query.filter_by(student_id=user.id)
+        AssessmentAttempt.query.options(
+            joinedload(AssessmentAttempt.reopen_authorization),
+            joinedload(AssessmentAttempt.assessment),
+        )
+        .filter_by(student_id=user.id)
         .order_by(AssessmentAttempt.started_at.desc())
         .all()
     )
@@ -732,18 +763,45 @@ def assessments(
     for a in attempts:
         by_assessment.setdefault(a.assessment_id, []).append(a)
 
+    auths_by_assessment: dict[int, list] = {}
+    question_counts: dict[int, int] = {}
+    if assessment_ids:
+        for auth in AssessmentAuthorization.query.filter(
+            AssessmentAuthorization.assessment_id.in_(assessment_ids),
+            AssessmentAuthorization.is_active == True,
+            (AssessmentAuthorization.student_id == user.id) | (AssessmentAuthorization.student_id.is_(None)),
+        ).all():
+            auths_by_assessment.setdefault(auth.assessment_id, []).append(auth)
+
+        from app.models.assessment import AssessmentQuestion
+        question_counts = {
+            aid: int(cnt)
+            for aid, cnt in db.session.query(AssessmentQuestion.assessment_id, func.count(AssessmentQuestion.id))
+            .filter(AssessmentQuestion.assessment_id.in_(assessment_ids))
+            .group_by(AssessmentQuestion.assessment_id)
+            .all()
+        }
+
     result = []
     for a in rows:
         mine = by_assessment.get(a.id, [])
         active = next((x for x in mine if x.status == "in_progress"), None)
         latest = mine[0] if mine else None
-        accessible, lock_reason, remaining, used_count, auths = _student_assessment_access(a, user.id)
+        completed_cnt = sum(1 for x in mine if x.status != "in_progress")
+        miss = missing_levels(user.id, a) if a.required_level_ids else []
+        accessible, lock_reason, remaining, used_count, auths = _student_assessment_access(
+            a,
+            user.id,
+            completed_count=completed_cnt,
+            auths=auths_by_assessment.get(a.id, []),
+            has_missing_levels=bool(miss),
+        )
         result.append(
             {
-                **assessment_public(a),
+                **assessment_public(a, question_count=question_counts.get(a.id, 0)),
                 "available": accessible,
                 "lock_reason": lock_reason,
-                "missing_levels": missing_levels(user.id, a) if lock_reason == "levels_not_cleared" else [],
+                "missing_levels": miss if lock_reason == "levels_not_cleared" else [],
                 "attempts_used": used_count,
                 "attempts_remaining": remaining,
                 "effective_max_attempts": used_count + remaining,
@@ -1136,7 +1194,8 @@ def attempt_result(attempt_id: int, user: User = Depends(require_roles("student"
 def elite_tasks(user: User = Depends(require_roles("student"))):
     domain_ids = enrolled_domain_ids(user.id)
     tasks = (
-        EliteTask.query.filter(
+        EliteTask.query.options(joinedload(EliteTask.domain))
+        .filter(
             or_(EliteTask.domain_id.is_(None), EliteTask.domain_id.in_(domain_ids or [-1])),
             EliteTask.status.in_(["active", "upcoming", "completed"]),
         )
@@ -1144,18 +1203,21 @@ def elite_tasks(user: User = Depends(require_roles("student"))):
         .all()
     )
     b_date = business_date()
-    today_evidences = {
-        e.task_id: e
-        for e in TaskEvidence.query.filter_by(student_id=user.id, submission_date=b_date)
+    today_evidences: dict[int, TaskEvidence] = {}
+    all_evidences: dict[int, TaskEvidence] = {}
+    for e in (
+        TaskEvidence.query.options(
+            joinedload(TaskEvidence.task),
+            joinedload(TaskEvidence.student),
+            joinedload(TaskEvidence.reviewer),
+        )
+        .filter_by(student_id=user.id)
         .order_by(TaskEvidence.submitted_at.asc(), TaskEvidence.id.asc())
         .all()
-    }
-    all_evidences = {
-        e.task_id: e
-        for e in TaskEvidence.query.filter_by(student_id=user.id)
-        .order_by(TaskEvidence.submitted_at.asc(), TaskEvidence.id.asc())
-        .all()
-    }
+    ):
+        all_evidences[e.task_id] = e
+        if e.submission_date == b_date:
+            today_evidences[e.task_id] = e
 
     rows = []
     for t in tasks:

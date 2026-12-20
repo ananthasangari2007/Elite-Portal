@@ -576,13 +576,22 @@ async def create_task(
     if current_user.role == "coordinator":
         from app.services.portal import domain_ids_for
         coord_ids = domain_ids_for(current_user, "coordinator")
+        active_domain_ids = {d.id for d in Domain.query.filter_by(is_active=True).all()}
+        coordinates_all = bool(active_domain_ids) and active_domain_ids.issubset(set(coord_ids))
         if domain_id is None:
-            if len(coord_ids) == 1:
+            if coordinates_all:
+                domain_id = None
+            elif len(coord_ids) == 1:
                 domain_id = coord_ids[0]
             else:
                 raise ApiError("Select a domain you coordinate for this task.", 403, "forbidden")
         elif domain_id not in coord_ids:
             raise ApiError("You can only create tasks for domains you coordinate.", 403, "forbidden")
+
+    due_dt = parse_dt(data.get("due_date"), "due_date")
+    publish_dt = parse_dt(data.get("publish_at"), "publish_at")
+    if due_dt and publish_dt and due_dt < publish_dt:
+        raise ApiError("Due date must be after the publish date/time.", 400, "invalid_schedule")
 
     task = EliteTask(
         title=title,
@@ -593,8 +602,8 @@ async def create_task(
         potential_points=get_int(data.get("potential_points"), 100, 0, name="potential_points"),
         allowed_evidence_formats=data.get("allowed_evidence_formats") or ["pdf", "image", "zip", "link"],
         status=data.get("status") if data.get("status") in {"draft", "active", "upcoming", "completed"} else "draft",
-        due_date=parse_dt(data.get("due_date"), "due_date"),
-        publish_at=parse_dt(data.get("publish_at"), "publish_at"),
+        due_date=due_dt,
+        publish_at=publish_dt,
         created_by=current_user.id,
     )
     db.session.add(task)
@@ -615,7 +624,12 @@ async def update_task(
     if current_user.role == "coordinator":
         from app.services.portal import domain_ids_for
         coord_ids = domain_ids_for(current_user, "coordinator")
-        if task.domain_id is None or task.domain_id not in coord_ids:
+        active_domain_ids = {d.id for d in Domain.query.filter_by(is_active=True).all()}
+        coordinates_all = bool(active_domain_ids) and active_domain_ids.issubset(set(coord_ids))
+        if task.domain_id is None:
+            if not coordinates_all and task.created_by != current_user.id:
+                raise ApiError("You can only edit tasks in domains you coordinate.", 403, "forbidden")
+        elif task.domain_id not in coord_ids:
             raise ApiError("You can only edit tasks in domains you coordinate.", 403, "forbidden")
     data = await request.json() if (await request.body()) else {}
     for field in ("title", "description", "instructions", "category", "allowed_evidence_formats"):
@@ -626,7 +640,12 @@ async def update_task(
         if current_user.role == "coordinator":
             from app.services.portal import domain_ids_for
             coord_ids = domain_ids_for(current_user, "coordinator")
-            if new_domain_id is None or new_domain_id not in coord_ids:
+            active_domain_ids = {d.id for d in Domain.query.filter_by(is_active=True).all()}
+            coordinates_all = bool(active_domain_ids) and active_domain_ids.issubset(set(coord_ids))
+            if new_domain_id is None:
+                if not coordinates_all:
+                    raise ApiError("You cannot reassign this task outside your coordinated domains.", 403, "forbidden")
+            elif new_domain_id not in coord_ids:
                 raise ApiError("You cannot reassign this task outside your coordinated domains.", 403, "forbidden")
         task.domain_id = new_domain_id
     if "potential_points" in data:
@@ -637,6 +656,8 @@ async def update_task(
         task.due_date = parse_dt(data.get("due_date"), "due_date")
     if "publish_at" in data:
         task.publish_at = parse_dt(data.get("publish_at"), "publish_at")
+    if task.due_date and task.publish_at and task.due_date < task.publish_at:
+        raise ApiError("Due date must be after the publish date/time.", 400, "invalid_schedule")
     task.updated_at = now_utc()
     audit(current_user.id, "task.update", target_type="EliteTask", target_id=task.id)
     db.session.commit()
