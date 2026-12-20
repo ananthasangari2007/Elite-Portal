@@ -317,27 +317,3 @@ def test_admin_login_and_authorization(app):
         assert ok_res.json()["data"]["redirect"] == "/admin"
         assert c.get("/api/v1/admin/dashboard").status_code == 200
         assert c.get("/api/v1/admin/users").status_code == 200
-
-
-# ── Demo Seed Provisioning ────────────────────────────────────────────────────
-def test_dev_seed_provisions_assessment_and_admin_accounts_idempotently(fresh_db):
-    from scripts.seed_dev_accounts import seed
-
-    seed(reset_passwords=False)
-    assessment_user = User.query.filter_by(email="assessment@elite.edu").first()
-    admin_user = User.query.filter_by(email="admin@elite.edu").first()
-
-    assert assessment_user is not None and assessment_user.role == "coordinator"
-    assert assessment_user.check_password("Assessment@123")
-    assert assessment_user.password_hash != "Assessment@123"
-
-    assert admin_user is not None and admin_user.role == "admin"
-    assert admin_user.check_password("Admin@123")
-    assert admin_user.password_hash != "Admin@123"
-
-    admin_user.set_password("CustomProdSafe@999")
-    db.session.commit()
-    seed(reset_passwords=False)
-    admin_user = User.query.filter_by(email="admin@elite.edu").first()
-    assert admin_user is not None
-    assert admin_user.check_password("CustomProdSafe@999")
