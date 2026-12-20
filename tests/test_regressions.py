@@ -228,3 +228,23 @@ def test_hashes_created_by_werkzeug_still_verify():
         legacy = werkzeug_security.generate_password_hash("Student@1234", method=method)
         assert check_password_hash(legacy, "Student@1234"), method
         assert not check_password_hash(legacy, "nope"), method
+
+
+def test_expensive_and_credential_endpoints_rate_limited(client, monkeypatch):
+    seed_domains()
+    make_user("s@test.com", "student")
+    login(client, "s@test.com", "student")
+    monkeypatch.setenv("RATELIMIT_ENABLED", "true")
+    from app.fastapi import ratelimit
+
+    ratelimit._hits.clear()
+    # (method, path, body, limit): the call after `limit` hits must be 429, whatever the 4xx before it.
+    cases = [
+        ("/api/v1/auth/change-password", {"current_password": "bad", "new_password": "Newpass123!"}, 10),
+        ("/api/v1/attempts/999/run-code", {"code": "print(1)", "language": "python"}, 30),
+        ("/api/v1/attempts/999/exit-otp", {"otp": "000000"}, 10),
+    ]
+    for path, body, limit in cases:
+        codes = [client.post(path, json=body).status_code for _ in range(limit + 1)]
+        assert codes[-1] == 429 and 429 not in codes[:-1], path
+    ratelimit._hits.clear()

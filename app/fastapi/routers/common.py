@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Optional
 
 from fastapi import APIRouter, Depends, File, Form, Query, Request, Response, UploadFile
+from app.fastapi.ratelimit import rate_limit
 from fastapi.responses import FileResponse, RedirectResponse
 from pydantic import BaseModel
 from sqlalchemy import text
@@ -215,7 +216,7 @@ def health():
     return ok({"status": "ok" if database == "ok" else "degraded", "database": database})
 
 
-@router.post("/uploads")
+@router.post("/uploads", dependencies=[Depends(rate_limit("uploads", 30, 3600))])
 def upload(
     request: Request,
     file: UploadFile = File(...),
