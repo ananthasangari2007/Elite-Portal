@@ -1,11 +1,13 @@
 """Admin API — Student Email Authorization and Admin Student Directory."""
 from __future__ import annotations
 
+import re
 from typing import Optional
 
 from fastapi import APIRouter, Depends, File, Query, UploadFile
 from pydantic import BaseModel
 from sqlalchemy import and_, case, func, or_
+from sqlalchemy.exc import IntegrityError
 
 from app.fastapi.auth import ApiError, require_roles
 from app.fastapi.database import db
@@ -23,6 +25,7 @@ from app.models import (
 from config import Config
 from app.services.portal import audit, domain_progress, notify, now_utc, points_breakdown
 from app.services.proctoring import proctoring_summary
+from app.services.roster import normalize_register_number
 from app.services.student_authorization import (
     authorization_summary,
     bulk_import_student_emails,
@@ -812,6 +815,66 @@ def student_detail(
 
 class StudentDomainsPayload(BaseModel):
     domain_ids: list[int] = []
+
+
+REGISTER_NUMBER_RE = re.compile(r"^[A-Z0-9][A-Z0-9-]{2,79}$")
+
+
+class UpdateRegisterNumberPayload(BaseModel):
+    register_number: Optional[str] = None
+
+
+@router.patch("/students/{student_id:int}/register-number")
+def update_student_register_number(
+    student_id: int,
+    payload: UpdateRegisterNumberPayload,
+    current_user: User = Depends(require_roles("admin")),
+):
+    """Admin-only update of a student's register number; preserves all user.id-linked records."""
+    student = db.session.get(User, student_id)
+    if student is None or student.role != "student":
+        raise ApiError("Student not found.", 404, "not_found")
+
+    normalized = normalize_register_number(payload.register_number)
+    if not normalized:
+        raise ApiError("Register number is required.", 400, "missing_register_number")
+    if not REGISTER_NUMBER_RE.fullmatch(normalized):
+        raise ApiError(
+            "Register number must be 3 to 80 alphanumeric characters (hyphens allowed).",
+            400,
+            "invalid_register_number",
+        )
+
+    conflict = (
+        User.query.filter(
+            User.id != student.id,
+            func.upper(func.replace(User.register_number, " ", "")) == normalized,
+        ).first()
+    )
+    if conflict is not None:
+        raise ApiError("This register number is already assigned to another student.", 409, "register_number_exists")
+
+    previous = student.register_number
+    if previous == normalized:
+        return ok({"id": student.id, "register_number": student.register_number, "message": "Register number unchanged."})
+
+    student.register_number = normalized
+    audit(
+        current_user.id,
+        "student.register_number_edit",
+        target_type="User",
+        target_id=student.id,
+        description=f"Updated register number for {student.email}",
+        old_value={"register_number": previous},
+        new_value={"register_number": normalized},
+    )
+    try:
+        db.session.commit()
+    except IntegrityError as exc:
+        db.session.rollback()
+        raise ApiError("This register number is already assigned to another student.", 409, "register_number_exists") from exc
+
+    return ok({"id": student.id, "register_number": student.register_number, "message": "Register number updated."})
 
 
 @router.put("/students/{student_id:int}/domains")

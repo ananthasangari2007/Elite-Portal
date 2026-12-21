@@ -348,6 +348,8 @@ def assessment_public(
         "published_at": iso(assessment.published_at),
         "created_at": iso(assessment.created_at),
     }
+    if include_answers:
+        data["attempt_count"] = assessment.attempts.count()
     if include_questions:
         data["questions"] = [question_public(q, include_answers) for q in assessment.questions]
     return data

@@ -1,10 +1,10 @@
 import { useState, useEffect } from "react";
-import { AlertCircle, Calendar, CheckCircle2, Clock, Code2, Download, FileSpreadsheet, Globe, Lock, Plus, Sparkles, Trash2, Trophy, UploadCloud } from "lucide-react";
+import { AlertCircle, Calendar, CheckCircle2, Clock, Code2, Download, FileSpreadsheet, Globe, Lock, Pencil, Plus, Sparkles, Trash2, Trophy, UploadCloud } from "lucide-react";
 import { api } from "../../lib/api";
 import { useApi } from "../../lib/hooks";
 import { Card, EmptyState, Field, Modal, PageHeader, PageLoader, StatusBadge } from "../../components/ui";
 import { useToast } from "../../components/ui/Toast";
-import { formatDateTime, fromIstInput, humanize } from "../../lib/format";
+import { formatDateTime, fromIstInput, humanize, toIstInput } from "../../lib/format";
 import { AssessmentOtpModal } from "../../components/AssessmentOtpModal";
 
 export const ALL_COMPILER_LANGUAGES = [
@@ -59,6 +59,13 @@ export default function AssessmentBuilder() {
   const [otpAssessmentId, setOtpAssessmentId] = useState<number | null>(null);
   const [otpKind, setOtpKind] = useState<"start" | "finish">("start");
   const [showModal, setShowModal] = useState(false);
+  const [editingAssessmentId, setEditingAssessmentId] = useState<number | null>(null);
+  const [editingAttemptCount, setEditingAttemptCount] = useState<number>(0);
+  const [editingStatus, setEditingStatus] = useState<string>("draft");
+  const [editDomainId, setEditDomainId] = useState<string>("");
+  const [loadingEditId, setLoadingEditId] = useState<number | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [confirmSaveModal, setConfirmSaveModal] = useState(false);
   const [batchCount, setBatchCount] = useState<number>(5);
   const [form, setForm] = useState({
     title: "",
@@ -270,32 +277,160 @@ export default function AssessmentBuilder() {
   const mcqPerError = showMcqCfg ? validatePerStudent(form.mcq_per_student, mcqPoolCount, "MCQs") : null;
   const hasPerStudentError = Boolean(codingPerError || mcqPerError);
 
+  const isEditing = editingAssessmentId !== null;
+  const isQuestionEditLocked = isEditing && editingAttemptCount > 0;
+
+  function resetFormState() {
+    setEditingAssessmentId(null);
+    setEditingAttemptCount(0);
+    setEditingStatus("draft");
+    setEditDomainId(domainId);
+    setConfirmSaveModal(false);
+    setForm({
+      title: "",
+      mode: "scheduled",
+      assessment_type: "mcq",
+      grading_mode: "automatic",
+      attendance_points: 5,
+      description: "",
+      learning_day_id: "",
+      time_limit_minutes: "30",
+      max_attempts: 1,
+      shuffle_options: true,
+      shuffle_questions: true,
+      show_results_after: "submission",
+      show_correct_answers: true,
+      require_otp: false,
+      scheduled_start: "",
+      scheduled_end: "",
+      instructions: "",
+      total_marks: "",
+      pass_mark: "",
+      required_level_ids: [],
+      allowed_languages: ALL_COMPILER_LANGUAGES.map((l) => l.id),
+      coding_per_student: "",
+      mcq_per_student: "",
+    });
+    setQuestions([]);
+    setCodingUpload(EMPTY_UPLOAD_STATE);
+    setMcqUpload(EMPTY_UPLOAD_STATE);
+  }
+
+  function openCreateModal() {
+    resetFormState();
+    setEditDomainId(domainId);
+    setShowModal(true);
+  }
+
+  async function openEditModal(id: number) {
+    setLoadingEditId(id);
+    try {
+      const a = await api.get<any>(`/coordinator/assessments/${id}`);
+      const targetDomain = String(a.domain_id || domainId);
+      setEditingAssessmentId(a.id);
+      setEditingAttemptCount(Number(a.attempt_count || 0));
+      setEditingStatus(a.status || "draft");
+      setEditDomainId(targetDomain);
+      const mappedMode =
+        a.assessment_type === "betting"
+          ? "betting"
+          : a.learning_day_id
+            ? "daily"
+            : "scheduled";
+      setForm({
+        title: a.title || "",
+        mode: mappedMode,
+        assessment_type: a.assessment_type || "mcq",
+        grading_mode: a.grading_mode || "automatic",
+        attendance_points: a.attendance_points ?? 5,
+        description: a.description || "",
+        learning_day_id: a.learning_day_id ? String(a.learning_day_id) : "",
+        time_limit_minutes: a.time_limit_minutes ? String(a.time_limit_minutes) : "",
+        max_attempts: a.max_attempts ?? 1,
+        shuffle_options: Boolean(a.shuffle_options),
+        shuffle_questions: Boolean(a.shuffle_questions),
+        show_results_after: a.show_results_after || "submission",
+        show_correct_answers: Boolean(a.show_correct_answers),
+        require_otp: Boolean(a.requires_start_otp || a.requires_finish_otp),
+        scheduled_start: toIstInput(a.scheduled_start),
+        scheduled_end: toIstInput(a.scheduled_end),
+        instructions: a.instructions || "",
+        total_marks: a.total_marks != null ? String(a.total_marks) : "",
+        pass_mark: a.pass_mark != null ? String(a.pass_mark) : "",
+        required_level_ids: Array.isArray(a.required_level_ids) ? a.required_level_ids : [],
+        allowed_languages:
+          Array.isArray(a.allowed_languages) && a.allowed_languages.length
+            ? a.allowed_languages
+            : ALL_COMPILER_LANGUAGES.map((l) => l.id),
+        coding_per_student: a.dynamic_config?.coding_per_student ? String(a.dynamic_config.coding_per_student) : "",
+        mcq_per_student: a.dynamic_config?.mcq_per_student ? String(a.dynamic_config.mcq_per_student) : "",
+      });
+      setQuestions(
+        (a.questions || []).map((q: any) => ({
+          question_type: q.question_type || "mcq",
+          title: q.title || "",
+          question_text: q.question_text || "",
+          difficulty: q.difficulty || "",
+          marks: Number(q.marks || 1),
+          explanation: q.explanation || "",
+          options:
+            q.question_type === "mcq"
+              ? (q.options || []).map((o: any) => ({
+                  option_text: o.option_text || "",
+                  is_correct: Boolean(o.is_correct),
+                }))
+              : [],
+          coding: {
+            input_format: q.input_format || "",
+            output_format: q.output_format || "",
+            constraints: q.constraints || "",
+            sample_input: q.sample_input || "",
+            sample_output: q.sample_output || "",
+            allowed_languages: q.allowed_languages || [],
+            test_cases: (q.test_cases || []).map((t: any) => ({
+              input_data: t.input_data || "",
+              expected_output: t.expected_output || "",
+              points: Number(t.points || 0),
+              is_sample: Boolean(t.is_sample),
+            })),
+          },
+        }))
+      );
+      setCodingUpload(EMPTY_UPLOAD_STATE);
+      setMcqUpload(EMPTY_UPLOAD_STATE);
+      setShowModal(true);
+    } catch (e: any) {
+      push(e?.message || "Failed to load assessment details.", "error");
+    } finally {
+      setLoadingEditId(null);
+    }
+  }
+
   async function saveAssessment() {
-    if (codingPerError || mcqPerError) {
+    if (!isQuestionEditLocked && (codingPerError || mcqPerError)) {
       push(codingPerError || mcqPerError || "Fix per-student question counts.", "error");
       return;
     }
+    setSaving(true);
     try {
       const actualType = form.mode === "betting" ? "betting" : form.assessment_type;
-      const showCodingCfg = actualType === "coding" || actualType === "mixed";
-      const showMcqCfg = actualType === "mcq" || actualType === "mixed";
-      const codingPer = showCodingCfg && form.coding_per_student ? Number(form.coding_per_student) : null;
-      const mcqPer = showMcqCfg && form.mcq_per_student ? Number(form.mcq_per_student) : null;
+      const showCodingCfgNow = actualType === "coding" || actualType === "mixed";
+      const showMcqCfgNow = actualType === "mcq" || actualType === "mixed";
+      const codingPer = showCodingCfgNow && form.coding_per_student ? Number(form.coding_per_student) : null;
+      const mcqPer = showMcqCfgNow && form.mcq_per_student ? Number(form.mcq_per_student) : null;
       const isDynamic = Boolean((codingPer && codingPer > 0) || (mcqPer && mcqPer > 0));
 
-      const payload = {
+      const basePayload: Record<string, any> = {
         title: form.title,
-        assessment_type: actualType,
         description: form.description,
-        domain_id: Number(domainId),
         learning_day_id: form.learning_day_id ? Number(form.learning_day_id) : null,
         grading_mode: form.grading_mode,
         attendance_points: Number(form.attendance_points || 0),
-        allowed_languages: showCodingCfg ? form.allowed_languages : [],
+        allowed_languages: showCodingCfgNow ? form.allowed_languages : [],
         time_limit_minutes: form.time_limit_minutes ? Number(form.time_limit_minutes) : null,
         max_attempts: Number(form.max_attempts),
         total_marks: form.total_marks ? Number(form.total_marks) : undefined,
-        pass_mark: form.learning_day_id && form.pass_mark ? Number(form.pass_mark) : undefined,
+        pass_mark: form.learning_day_id && form.pass_mark ? Number(form.pass_mark) : null,
         required_level_ids: form.learning_day_id ? [] : form.required_level_ids,
         shuffle_options: form.shuffle_options,
         shuffle_questions: form.shuffle_questions,
@@ -303,57 +438,64 @@ export default function AssessmentBuilder() {
         show_correct_answers: form.show_correct_answers,
         require_otp: form.require_otp,
         instructions: form.instructions,
-        status: form.mode === "scheduled" && form.scheduled_start ? "scheduled" : "published",
         scheduled_start: fromIstInput(form.scheduled_start),
         scheduled_end: fromIstInput(form.scheduled_end),
-        is_dynamic: isDynamic,
-        dynamic_config: isDynamic ? { coding_per_student: codingPer, mcq_per_student: mcqPer } : undefined,
-        questions: questions.map((q) => ({
-          question_type: q.question_type,
-          title: q.title,
-          question_text: q.question_text,
-          difficulty: q.difficulty,
-          marks: Number(q.marks || 0),
-          explanation: q.explanation,
-          options: q.question_type === "mcq" ? q.options : undefined,
-          coding: q.question_type === "coding" ? q.coding : undefined,
-        })),
       };
 
-      await api.post("/coordinator/assessments", payload);
-      setShowModal(false);
-      setForm({
-        title: "",
-        mode: "scheduled",
-        assessment_type: "mcq",
-        grading_mode: "automatic",
-        attendance_points: 5,
-        description: "",
-        learning_day_id: "",
-        time_limit_minutes: "30",
-        max_attempts: 1,
-        shuffle_options: true,
-        shuffle_questions: true,
-        show_results_after: "submission",
-        show_correct_answers: true,
-        require_otp: false,
-        scheduled_start: "",
-        scheduled_end: "",
-        instructions: "",
-        total_marks: "",
-        pass_mark: "",
-        required_level_ids: [],
-        allowed_languages: ALL_COMPILER_LANGUAGES.map((l) => l.id),
-        coding_per_student: "",
-        mcq_per_student: "",
-      });
-      setQuestions([]);
-      setCodingUpload(EMPTY_UPLOAD_STATE);
-      setMcqUpload(EMPTY_UPLOAD_STATE);
-      loadAssessments();
-      push("Assessment created and published successfully.", "success");
+      if (isEditing) {
+        if (!isQuestionEditLocked) {
+          basePayload.domain_id = Number(editDomainId || domainId);
+          basePayload.assessment_type = actualType;
+          if (editingStatus === "draft") {
+            basePayload.is_dynamic = isDynamic;
+            basePayload.dynamic_config = isDynamic ? { coding_per_student: codingPer, mcq_per_student: mcqPer } : {};
+          }
+          basePayload.questions = questions.map((q) => ({
+            question_type: q.question_type,
+            title: q.title,
+            question_text: q.question_text,
+            difficulty: q.difficulty,
+            marks: Number(q.marks || 0),
+            explanation: q.explanation,
+            options: q.question_type === "mcq" ? q.options : undefined,
+            coding: q.question_type === "coding" ? q.coding : undefined,
+          }));
+        }
+        await api.patch(`/coordinator/assessments/${editingAssessmentId}`, basePayload);
+        setShowModal(false);
+        resetFormState();
+        loadAssessments();
+        push("Assessment updated successfully.", "success");
+      } else {
+        const createPayload = {
+          ...basePayload,
+          assessment_type: actualType,
+          domain_id: Number(editDomainId || domainId),
+          status: form.mode === "scheduled" && form.scheduled_start ? "scheduled" : "published",
+          is_dynamic: isDynamic,
+          dynamic_config: isDynamic ? { coding_per_student: codingPer, mcq_per_student: mcqPer } : undefined,
+          questions: questions.map((q) => ({
+            question_type: q.question_type,
+            title: q.title,
+            question_text: q.question_text,
+            difficulty: q.difficulty,
+            marks: Number(q.marks || 0),
+            explanation: q.explanation,
+            options: q.question_type === "mcq" ? q.options : undefined,
+            coding: q.question_type === "coding" ? q.coding : undefined,
+          })),
+        };
+        await api.post("/coordinator/assessments", createPayload);
+        setShowModal(false);
+        resetFormState();
+        loadAssessments();
+        push("Assessment created and published successfully.", "success");
+      }
     } catch (e: any) {
-      push(e.message, "error");
+      push(e.message || "Failed to save assessment.", "error");
+    } finally {
+      setSaving(false);
+      setConfirmSaveModal(false);
     }
   }
 
@@ -385,7 +527,7 @@ export default function AssessmentBuilder() {
         title="Assessment Builder"
         subtitle="Author scheduled, daily, betting and coding assessments with proctored delivery."
         actions={
-          <button className="btn-primary" onClick={() => setShowModal(true)}>
+          <button className="btn-primary" onClick={openCreateModal}>
             <Plus className="h-4 w-4" /> New Assessment
           </button>
         }
@@ -428,7 +570,7 @@ export default function AssessmentBuilder() {
             title="No assessments yet"
             description="Create your first MCQ, coding, or betting assessment for this domain."
             action={
-              <button className="btn-primary" onClick={() => setShowModal(true)}>
+              <button className="btn-primary" onClick={openCreateModal}>
                 <Plus className="h-4 w-4" /> Create Assessment
               </button>
             }
@@ -456,6 +598,15 @@ export default function AssessmentBuilder() {
                   )}
                 </div>
                 <div className="flex items-center gap-2">
+                  <button
+                    className="btn-secondary !px-2.5 !py-1 text-xs inline-flex items-center gap-1"
+                    onClick={() => openEditModal(a.id)}
+                    disabled={loadingEditId === a.id}
+                    title="Edit assessment"
+                  >
+                    <Pencil className="h-3.5 w-3.5" />
+                    {loadingEditId === a.id ? "Loading..." : "Edit"}
+                  </button>
                   {a.status === "draft" && (
                     <button className="btn-primary !px-2.5 !py-1 text-xs" onClick={() => publish(a.id)}>
                       Publish
@@ -485,28 +636,36 @@ export default function AssessmentBuilder() {
 
       <AssessmentOtpModal assessmentId={otpAssessmentId} kind={otpKind} onClose={() => setOtpAssessmentId(null)} />
 
-      {/* Assessment Creator Modal */}
+      {/* Assessment Creator / Editor Modal */}
       <Modal
         open={showModal}
-        onClose={() => setShowModal(false)}
-        title="Create New Assessment"
+        onClose={() => { setShowModal(false); resetFormState(); }}
+        title={isEditing ? "Edit Assessment" : "Create New Assessment"}
         size="xl"
         footer={
           <>
-            <button className="btn-secondary" onClick={() => setShowModal(false)}>
+            <button className="btn-secondary" onClick={() => { setShowModal(false); resetFormState(); }} disabled={saving}>
               Cancel
             </button>
             <button
               className="btn-primary"
-              onClick={saveAssessment}
-              disabled={!form.title.trim() || hasPerStudentError}
+              onClick={() => (isEditing ? setConfirmSaveModal(true) : saveAssessment())}
+              disabled={saving || !form.title.trim() || (!isQuestionEditLocked && hasPerStudentError)}
             >
-              Save & Release Assessment
+              {saving ? "Saving..." : isEditing ? "Save Changes" : "Save & Release Assessment"}
             </button>
           </>
         }
       >
         <div className="space-y-5 text-sm">
+          {isQuestionEditLocked && (
+            <div className="flex items-start gap-2 rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs text-amber-800">
+              <AlertCircle className="h-4 w-4 shrink-0 mt-0.5" />
+              <span>
+                This assessment already has <strong>{editingAttemptCount}</strong> student attempt(s). Questions, domain, and assessment type are locked to preserve existing submissions and results; you can still update the title, description, schedule, duration, and settings.
+              </span>
+            </div>
+          )}
           {/* Mode Selector */}
           <div>
             <label className="text-xs font-semibold text-slate-600 uppercase tracking-wider block mb-2">
@@ -561,6 +720,23 @@ export default function AssessmentBuilder() {
           </div>
 
           <div className="grid gap-3 md:grid-cols-2">
+            {domains && domains.length > 1 && (
+              <Field label="Domain">
+                <select
+                  className="input"
+                  value={editDomainId || domainId}
+                  onChange={(e) => setEditDomainId(e.target.value)}
+                  disabled={isQuestionEditLocked}
+                >
+                  {domains.map((d) => (
+                    <option key={d.id} value={d.id}>
+                      {d.name} ({d.code})
+                    </option>
+                  ))}
+                </select>
+              </Field>
+            )}
+
             <Field label="Assessment Title *">
               <input
                 className="input"
@@ -575,7 +751,7 @@ export default function AssessmentBuilder() {
                 className="input"
                 value={form.assessment_type}
                 onChange={(e) => setForm({ ...form, assessment_type: e.target.value })}
-                disabled={form.mode === "betting"}
+                disabled={form.mode === "betting" || isQuestionEditLocked}
               >
                 <option value="mcq">Multiple Choice Questions (MCQ)</option>
                 <option value="coding">Coding Problem (Code Runner)</option>
@@ -1266,6 +1442,27 @@ export default function AssessmentBuilder() {
             </div>
           </div>
         </div>
+      </Modal>
+
+      <Modal
+        open={confirmSaveModal}
+        onClose={() => setConfirmSaveModal(false)}
+        title="Confirm Assessment Changes"
+        size="sm"
+        footer={
+          <>
+            <button className="btn-secondary" onClick={() => setConfirmSaveModal(false)} disabled={saving}>
+              Back
+            </button>
+            <button className="btn-primary" onClick={saveAssessment} disabled={saving}>
+              {saving ? "Saving..." : "Confirm & Save"}
+            </button>
+          </>
+        }
+      >
+        <p className="text-sm text-slate-600">
+          Save changes to <strong>{form.title || "this assessment"}</strong>? Existing student attempts and results will be preserved.
+        </p>
       </Modal>
     </div>
   );

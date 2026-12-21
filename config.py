@@ -48,7 +48,7 @@ class Config:
             "pool_size": 10,
             "max_overflow": 20,
             "pool_recycle": 280,
-            "pool_pre_ping": False,
+            "pool_pre_ping": True,
             "pool_timeout": 30,
         }
     )

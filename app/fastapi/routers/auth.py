@@ -82,6 +82,27 @@ class LoginPayload(BaseModel):
     remember: Optional[bool] = False
 
 
+MAX_PROFILE_URL_LENGTH = 500
+
+
+def _validate_profile_urls(
+    linkedin_url: Optional[str],
+    github_url: Optional[str],
+    leetcode_url: Optional[str],
+) -> None:
+    for label, value in (
+        ("LinkedIn URL", linkedin_url),
+        ("GitHub URL", github_url),
+        ("LeetCode URL", leetcode_url),
+    ):
+        if value and len(value) > MAX_PROFILE_URL_LENGTH:
+            raise ApiError(
+                f"{label} must be {MAX_PROFILE_URL_LENGTH} characters or fewer.",
+                400,
+                "invalid_url_length",
+            )
+
+
 class FirebaseGoogleLoginPayload(BaseModel):
     id_token: Optional[str] = None
     remember: Optional[bool] = False
@@ -445,6 +466,7 @@ def complete_profile(payload: CompleteProfilePayload, request: Request):
     linkedin_url = (payload.linkedin_url or "").strip() or None
     github_url = (payload.github_url or "").strip() or None
     leetcode_url = (payload.leetcode_url or "").strip() or None
+    _validate_profile_urls(linkedin_url, github_url, leetcode_url)
     preferred_domain = (payload.preferred_domain or "").strip() or None
     bio = (payload.bio or "").strip() or None
 
@@ -547,7 +569,7 @@ def upload_avatar(request: Request, file: UploadFile = File(...)):
 
     try:
         validate_upload(file, max_bytes=AVATAR_MAX_BYTES, allowed={"png", "jpg", "jpeg", "webp", "gif"})
-        meta = save_file(file, folder="avatars", uploaded_by=user.id)
+        meta = save_file(file, folder="avatars", uploaded_by=None)
     except ValueError as exc:
         raise ApiError(str(exc), 400, "invalid_file") from exc
     except StorageError as exc:
@@ -610,6 +632,7 @@ def register(payload: RegisterPayload):
     github_url = (payload.github_url or "").strip()
     leetcode_url = (payload.leetcode_url or "").strip()
     avatar_url = (payload.avatar_url or "").strip()
+    _validate_profile_urls(linkedin_url, github_url, leetcode_url)
 
     if len(name) < 2:
         raise ApiError("Please enter your full name.", 400, "invalid_name")
@@ -781,6 +804,8 @@ def update_profile(data: dict = Depends(json_body), user: User = Depends(get_cur
 
     if not user.name:
         raise ApiError("Name cannot be empty.", 400, "invalid_name")
+
+    _validate_profile_urls(user.linkedin_url, user.github_url, user.leetcode_url)
 
     user.profile_completed = True
     db.session.commit()

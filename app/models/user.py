@@ -31,7 +31,7 @@ class User(db.Model):
     github_url = db.Column(db.String(500))
     leetcode_url = db.Column(db.String(500))
     preferred_domain = db.Column(db.String(120))
-    avatar_url = db.Column(db.String(500))
+    avatar_url = db.Column(db.Text)
     bio = db.Column(db.Text)
     # Public profile (F29). skills and education are JSON text; see app/services/profile.py.
     handle = db.Column(db.String(30), unique=True, index=True)
