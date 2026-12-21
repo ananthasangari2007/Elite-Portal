@@ -265,3 +265,21 @@ def test_unhandled_error_is_generic_with_reference_id(app, caplog):
 
 def test_app_debug_is_off(app):
     assert app.debug is False
+
+
+def test_unhandled_500_preserves_cors_headers_for_allowed_origin(app):
+    from fastapi.testclient import TestClient
+
+    def boom():
+        raise RuntimeError("boom")
+
+    app.add_api_route("/api/v1/_boom_cors", boom)
+    app.router.routes.insert(0, app.router.routes.pop())
+    with TestClient(app, raise_server_exceptions=False) as c:
+        res = c.get("/api/v1/_boom_cors", headers={"Origin": "http://localhost:5173"})
+        unlisted = c.get("/api/v1/_boom_cors", headers={"Origin": "https://evil.example.com"})
+    assert res.status_code == 500
+    assert res.headers.get("access-control-allow-origin") == "http://localhost:5173"
+    assert res.headers.get("access-control-allow-credentials") == "true"
+    assert unlisted.status_code == 500
+    assert "access-control-allow-origin" not in unlisted.headers

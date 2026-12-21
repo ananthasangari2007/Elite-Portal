@@ -35,6 +35,7 @@ from app.services.portal import (
     domain_ids_for,
     faculty_dashboard,
     find_ledger_entry,
+    list_assessment_unlock_students,
     notify,
     now_utc,
     points_breakdown,
@@ -668,6 +669,18 @@ def list_faculty_assessments(user: User = Depends(require_roles("faculty", "coor
 def list_authorizations(user: User = Depends(require_roles("faculty", "coordinator", "admin"))):
     auths = AssessmentAuthorization.query.order_by(AssessmentAuthorization.created_at.desc()).all()
     return ok([authorization_public(a) for a in auths])
+
+
+@router.get("/assessments/{assessment_id}/students")
+def list_assessment_students(
+    assessment_id: int,
+    q: Optional[str] = Query(None),
+    page: int = Query(1),
+    per_page: int = Query(50),
+    user: User = Depends(require_roles("faculty", "coordinator", "admin")),
+):
+    items, meta = list_assessment_unlock_students(user, assessment_id, q=q, page=page, per_page=per_page)
+    return ok(items, meta=meta)
 
 
 @router.post("/assessments/{assessment_id}/authorize-student")

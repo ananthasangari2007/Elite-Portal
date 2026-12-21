@@ -528,3 +528,98 @@ def test_alembic_migration_upgrade_backfill_and_downgrade(tmp_path):
         db_mod.engine = orig_engine
         db_mod.db.engine = orig_engine
         db_mod.SessionLocal = orig_session
+
+
+def test_coordinator_unlock_student_list_includes_all_domain_students_across_pages(app):
+    from app.models.assessment import Assessment, AssessmentAttempt
+    from app.models.domain import StudentDomainEnrollment
+    from app.database import db
+
+    seed_domains()
+    dsa_id = domain("DSA").id
+    aiml_id = domain("AIML").id
+
+    coord = make_user("unlock_coord@test.com", "coordinator", name="Unlock Coord")
+    coord_id = coord.id
+    coord_email = coord.email
+    assign(coord, domain("DSA"), "coordinator")
+
+    assessment = Assessment(
+        domain_id=dsa_id,
+        title="DSA Timed Test",
+        assessment_type="level",
+        status="published",
+        created_by=coord_id,
+    )
+    other_assessment = Assessment(
+        domain_id=aiml_id,
+        title="AIML Timed Test",
+        assessment_type="level",
+        status="published",
+        created_by=coord_id,
+    )
+    db.session.add_all([assessment, other_assessment])
+    db.session.flush()
+    assessment_id = assessment.id
+    other_assessment_id = other_assessment.id
+
+    student_ids_list = []
+    for idx in range(25):
+        s = make_user(
+            f"dsa_student_{idx:02d}@test.com",
+            "student",
+            name=f"Student {idx:02d}",
+            register_number=f"REG{idx:03d}",
+            department="CSE",
+        )
+        sid = s.id
+        db.session.add(StudentDomainEnrollment(student_id=sid, domain_id=dsa_id, is_active=True))
+        student_ids_list.append(sid)
+    expected_ids = set(student_ids_list)
+
+    # Student 0: no attempt; Student 1: locked (terminated) attempt; Student 2: completed (submitted) attempt.
+    db.session.add_all([
+        AssessmentAttempt(assessment_id=assessment_id, student_id=student_ids_list[1], status="terminated"),
+        AssessmentAttempt(assessment_id=assessment_id, student_id=student_ids_list[2], status="submitted"),
+    ])
+
+    outsider = make_user("aiml_only@test.com", "student", name="Outsider Student", register_number="REG999")
+    outsider_id = outsider.id
+    db.session.add(StudentDomainEnrollment(student_id=outsider_id, domain_id=aiml_id, is_active=True))
+    db.session.commit()
+
+    with TestClient(app) as c:
+        assert login(c, coord_email, "coordinator").status_code == 200
+
+        # Coordinator cannot list students for an assessment outside their assigned domains.
+        assert c.get(f"/api/v1/faculty/assessments/{other_assessment_id}/students").status_code == 403
+
+        collected = []
+        for page in (1, 2, 3):
+            res = c.get(
+                f"/api/v1/faculty/assessments/{assessment_id}/students",
+                params={"page": page, "per_page": 10},
+            )
+            assert res.status_code == 200, res.text
+            body = res.json()
+            assert body["meta"]["total"] == 25
+            assert body["meta"]["pages"] == 3
+            collected.extend(body["data"])
+
+        returned_ids = {row["id"] for row in collected}
+        assert len(collected) == 25
+        assert returned_ids == expected_ids
+        assert outsider_id not in returned_ids
+
+        status_by_id = {row["id"]: row["attempt_status"] for row in collected}
+        assert status_by_id[student_ids_list[0]] == "none"
+        assert status_by_id[student_ids_list[1]] == "terminated"
+        assert status_by_id[student_ids_list[2]] == "submitted"
+
+        # Case-insensitive search matches register number, email, or name.
+        q_res = c.get(
+            f"/api/v1/faculty/assessments/{assessment_id}/students",
+            params={"q": "reg024"},
+        )
+        assert q_res.status_code == 200
+        assert [row["id"] for row in q_res.json()["data"]] == [student_ids_list[24]]

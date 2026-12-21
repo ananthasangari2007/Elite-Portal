@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import {
   CheckCircle2,
   Clock,
@@ -12,7 +12,7 @@ import {
   Unlock,
   UserCheck,
 } from "lucide-react";
-import { api } from "../../lib/api";
+import { api, fetchMeta } from "../../lib/api";
 import { useApi } from "../../lib/hooks";
 import { formatDateTime, humanize } from "../../lib/format";
 import { Badge, Card, EmptyState, Field, Modal, PageHeader, PageLoader, StatusBadge } from "../../components/ui";
@@ -22,7 +22,6 @@ import { AssessmentOtpModal } from "../../components/AssessmentOtpModal";
 export default function FacultyAuthorizations() {
   const { data: assessments, loading: loadingAssessments, reload: reloadAssessments } = useApi<any[]>("/faculty/assessments");
   const { data: authorizations, loading: loadingAuths, reload: reloadAuths } = useApi<any[]>("/faculty/authorizations");
-  const { data: students } = useApi<any[]>("/coordinator/students/progress");
   const { push } = useToast();
 
   const [unlockModal, setUnlockModal] = useState<any | null>(null);
@@ -30,10 +29,50 @@ export default function FacultyAuthorizations() {
   const [otpAssessmentId, setOtpAssessmentId] = useState<number | null>(null);
   const [otpKind, setOtpKind] = useState<"start" | "finish">("start");
   const [studentId, setStudentId] = useState<string>("");
+  const [studentSearch, setStudentSearch] = useState<string>("");
+  const [studentOptions, setStudentOptions] = useState<any[]>([]);
+  const [studentMeta, setStudentMeta] = useState<{ page: number; pages: number; total: number } | null>(null);
+  const [loadingStudents, setLoadingStudents] = useState(false);
   const [reason, setReason] = useState<string>("");
   const [extraAttempts, setExtraAttempts] = useState<number>(1);
   const [validMinutes, setValidMinutes] = useState<number>(120);
   const [busy, setBusy] = useState(false);
+
+  async function fetchUnlockStudents(assessmentId: number, query: string, pageNum: number, append: boolean) {
+    setLoadingStudents(true);
+    try {
+      const res = await fetchMeta<any[]>(`/faculty/assessments/${assessmentId}/students`, {
+        q: query.trim() || undefined,
+        page: pageNum,
+        per_page: 200,
+      });
+      const rows = Array.isArray(res.data) ? res.data : [];
+      setStudentOptions((prev) => (append ? [...prev, ...rows] : rows));
+      setStudentMeta(res.meta || null);
+    } catch (e: any) {
+      if (!append) {
+        setStudentOptions([]);
+        setStudentMeta(null);
+      }
+      push(e?.message || "Failed to load students for this assessment.", "error");
+    } finally {
+      setLoadingStudents(false);
+    }
+  }
+
+  useEffect(() => {
+    if (!unlockModal) {
+      setStudentOptions([]);
+      setStudentMeta(null);
+      setStudentSearch("");
+      setStudentId("");
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      fetchUnlockStudents(unlockModal.id, studentSearch, 1, false);
+    }, 200);
+    return () => window.clearTimeout(timer);
+  }, [unlockModal?.id, studentSearch]);
 
   async function handleAuthorizeStudent() {
     if (!unlockModal || !studentId) {
@@ -93,7 +132,6 @@ export default function FacultyAuthorizations() {
 
   const assessmentList = assessments || [];
   const authList = authorizations || [];
-  const studentOptions = students || [];
 
   return (
     <div className="space-y-6">
@@ -268,19 +306,53 @@ export default function FacultyAuthorizations() {
         }
       >
         <div className="space-y-4 text-sm text-slate-600">
+          <Field label="Search Student (name, register no. or email)">
+            <input
+              type="text"
+              className="input text-xs"
+              placeholder="Filter students..."
+              value={studentSearch}
+              onChange={(e) => setStudentSearch(e.target.value)}
+            />
+          </Field>
+
           <Field label="Select Student *">
             <select
               className="input text-xs"
               value={studentId}
               onChange={(e) => setStudentId(e.target.value)}
+              disabled={loadingStudents && studentOptions.length === 0}
             >
-              <option value="">Select a student...</option>
+              <option value="">
+                {loadingStudents && studentOptions.length === 0
+                  ? "Loading students..."
+                  : studentOptions.length === 0
+                    ? "No matching students in this domain"
+                    : "Select a student..."}
+              </option>
               {studentOptions.map((s: any) => (
                 <option key={s.id} value={s.id}>
-                  {s.name} ({s.register_number || s.email}) - {s.department || "General"}
+                  {s.name || s.email || `Student #${s.id}`} ({s.register_number || s.email || "No ID"}) - {s.department || "General"}
                 </option>
               ))}
             </select>
+            {studentMeta && (
+              <div className="mt-1.5 flex items-center justify-between text-[11px] text-slate-500">
+                <span>
+                  Showing {studentOptions.length} of {studentMeta.total} students
+                </span>
+                {studentMeta.page < studentMeta.pages && unlockModal && (
+                  <button
+                    type="button"
+                    className="font-medium text-brand-600 hover:underline disabled:opacity-50"
+                    disabled={loadingStudents}
+                    onClick={() => fetchUnlockStudents(unlockModal.id, studentSearch, studentMeta.page + 1, true)}
+                  >
+                    {loadingStudents ? "Loading..." : "Load more"}
+                  </button>
+                )}
+              </div>
+            )}
           </Field>
 
           <div className="grid grid-cols-2 gap-3">
