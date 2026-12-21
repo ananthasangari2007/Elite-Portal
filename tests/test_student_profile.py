@@ -142,3 +142,16 @@ def test_student_avatar_upload_and_display(client):
     img_resp = client.get(meta["preview_url"])
     assert img_resp.status_code == 200
     assert img_resp.content == png_bytes
+
+
+def test_long_avatar_url_and_oversized_social_urls(client):
+    _student(client)
+    long_avatar = "https://lh3.googleusercontent.com/a/" + ("x" * 700)
+    ok_res = _patch(client, avatar_url=long_avatar)
+    assert ok_res.status_code == 200, ok_res.text
+    assert ok_res.json()["data"]["user"]["avatar_url"] == long_avatar
+
+    for field in ("linkedin_url", "github_url", "leetcode_url"):
+        bad_res = _patch(client, **{field: "https://example.com/" + ("a" * 500)})
+        assert bad_res.status_code == 400
+        assert bad_res.json()["error"]["code"] == "invalid_url_length"

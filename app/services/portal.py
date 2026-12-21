@@ -1513,3 +1513,75 @@ def student_results(
         "domains": list(domain_map.values()),
         "results": filtered,
     }
+
+
+def list_assessment_unlock_students(
+    user: User,
+    assessment_id: int,
+    q: str | None = None,
+    page: int = 1,
+    per_page: int = 50,
+) -> tuple[list[dict], dict]:
+    """Return every student the staff member can unlock for an assessment's domain."""
+    from app.fastapi.utils import ApiError, paginate
+
+    assessment = db.session.get(Assessment, assessment_id)
+    if assessment is None:
+        raise ApiError("Assessment not found.", 404, "not_found")
+
+    if user.role != "admin" and assessment.domain_id is not None:
+        if assessment.domain_id not in domain_ids_for(user):
+            raise ApiError("You do not have access to this assessment's domain.", 403, "forbidden")
+
+    if assessment.domain_id is not None:
+        student_ids: list[int] | None = student_ids_in_domains([assessment.domain_id])
+    else:
+        student_ids = scoped_student_ids(user)
+
+    query = User.query.filter(User.role == "student")
+    if student_ids is not None:
+        query = query.filter(User.id.in_(student_ids or [-1]))
+
+    term = (q or "").strip()
+    if term:
+        like = f"%{term}%"
+        query = query.filter(
+            or_(
+                User.name.ilike(like),
+                User.register_number.ilike(like),
+                User.email.ilike(like),
+            )
+        )
+
+    query = query.order_by(User.name.asc(), User.id.asc())
+    paged = paginate(query, page=page, per_page=per_page, default_per_page=50, max_per_page=500)
+
+    # Fetch latest attempt separately so students with no attempt are never dropped by an inner join.
+    page_ids = [s.id for s in paged["items"]]
+    latest_status_by_student: dict[int, str] = {}
+    if page_ids:
+        attempts = (
+            AssessmentAttempt.query.filter(
+                AssessmentAttempt.assessment_id == assessment.id,
+                AssessmentAttempt.student_id.in_(page_ids),
+            )
+            .order_by(AssessmentAttempt.id.desc())
+            .all()
+        )
+        for att in attempts:
+            if att.student_id not in latest_status_by_student:
+                latest_status_by_student[att.student_id] = att.status
+
+    items = [
+        {
+            "id": s.id,
+            "name": s.name,
+            "register_number": s.register_number,
+            "email": s.email,
+            "department": s.department,
+            "is_active": bool(s.is_active_account),
+            "attempt_status": latest_status_by_student.get(s.id, "none"),
+        }
+        for s in paged["items"]
+    ]
+    return items, paged["meta"]

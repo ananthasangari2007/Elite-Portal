@@ -125,6 +125,19 @@ async def lifespan(app: FastAPI):
     db.engine.dispose()
 
 
+def _attach_cors_headers(request: Request, response: JSONResponse) -> JSONResponse:
+    """Attach CORS headers on error responses that bypass CORSMiddleware (e.g. ServerErrorMiddleware 500s)."""
+    origin = (request.headers.get("origin") or "").rstrip("/")
+    if origin and origin in _allowed_origins():
+        response.headers["Access-Control-Allow-Origin"] = origin
+        response.headers["Access-Control-Allow-Credentials"] = "true"
+        response.headers["Access-Control-Expose-Headers"] = "X-Request-ID, X-Response-Time"
+        existing_vary = response.headers.get("Vary", "")
+        if "Origin" not in existing_vary:
+            response.headers["Vary"] = f"{existing_vary}, Origin".strip(", ")
+    return response
+
+
 def create_app() -> FastAPI:
     docs_enabled = not Config.is_production or os.getenv("ENABLE_API_DOCS", "").lower() in {"1", "true"}
     app = FastAPI(
@@ -138,14 +151,6 @@ def create_app() -> FastAPI:
     )
 
     app.add_middleware(GZipMiddleware, minimum_size=500)
-    app.add_middleware(
-        CORSMiddleware,
-        allow_origins=_allowed_origins(),
-        allow_credentials=True,
-        allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
-        allow_headers=["Content-Type", "Authorization", "X-CSRF-Token", "X-Requested-With", "X-Request-ID"],
-        expose_headers=["X-Request-ID", "X-Response-Time"],
-    )
 
     @app.middleware("http")
     async def request_lifecycle_middleware(request: Request, call_next):
@@ -189,6 +194,16 @@ def create_app() -> FastAPI:
             logger.info("[%s] %s %s -> %s (%.1fms)", req_id, request.method, path, response.status_code, duration_ms)
         return response
 
+    # Registered after request_lifecycle_middleware so CORSMiddleware wraps it and GZipMiddleware.
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=_allowed_origins(),
+        allow_credentials=True,
+        allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+        allow_headers=["Content-Type", "Authorization", "X-CSRF-Token", "X-Requested-With", "X-Request-ID"],
+        expose_headers=["X-Request-ID", "X-Response-Time"],
+    )
+
     # ── Exception handlers: every API error uses {"error": {"code", "message"}} ──
     @app.exception_handler(ApiError)
     async def handle_api_error(request: Request, exc: ApiError):
@@ -225,7 +240,7 @@ def create_app() -> FastAPI:
         # Runs outside the lifecycle middleware's response path, so set the ID header here.
         ref = getattr(request.state, "request_id", None) or secrets.token_hex(8)
         logger.exception("[%s] Unhandled exception on %s %s", ref, request.method, request.url.path)
-        return JSONResponse(
+        resp = JSONResponse(
             status_code=500,
             content={"error": {
                 "code": "server_error",
@@ -234,6 +249,7 @@ def create_app() -> FastAPI:
             }},
             headers={"X-Request-ID": ref},
         )
+        return _attach_cors_headers(request, resp)
 
     # ── Health (liveness) and readiness ───────────────────────────────────────
     @app.get("/health", tags=["system"])
