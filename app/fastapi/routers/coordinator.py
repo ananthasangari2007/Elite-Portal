@@ -952,6 +952,41 @@ def get_assessment(assessment_id: int, user: User = Depends(require_roles("coord
 @router.patch("/assessments/{assessment_id}")
 def update_assessment(assessment_id: int, data: dict = Depends(json_body), user: User = Depends(require_roles("coordinator", "admin"))):
     assessment = _assessment_or_404(user, assessment_id)
+    has_attempts = assessment.attempts.count() > 0
+
+    requested_domain_id = data.get("domain_id")
+    domain_changed = requested_domain_id is not None and int(requested_domain_id) != assessment.domain_id
+    type_changed = "assessment_type" in data and (data.get("assessment_type") or "").strip().lower() != assessment.assessment_type
+    if has_attempts and (
+        "questions" in data
+        or domain_changed
+        or type_changed
+    ):
+        raise ApiError(
+            "Cannot modify questions, type, or domain after students have attempted this assessment.",
+            409,
+            "assessment_locked",
+        )
+    if (assessment.status != "draft" or has_attempts) and ("is_dynamic" in data or "dynamic_config" in data):
+        raise ApiError(
+            "Cannot modify dynamic allocation rules after an assessment has been published or attempted.",
+            409,
+            "assessment_locked",
+        )
+
+    if domain_changed:
+        target_domain = _domain_or_404(user, get_int(requested_domain_id, assessment.domain_id, 1, name="domain_id"))
+        assessment.domain_id = target_domain.id
+
+    if type_changed:
+        next_type = (data.get("assessment_type") or "").strip().lower()
+        if next_type not in {"mcq", "coding", "mixed", "betting"}:
+            raise ApiError("Assessment type must be mcq, coding, mixed or betting.", 400, "invalid_type")
+        assessment.assessment_type = next_type
+
+    if "learning_day_id" in data:
+        raw_day = data.get("learning_day_id")
+        assessment.learning_day_id = get_int(raw_day, None, 1, name="learning_day_id") if raw_day not in (None, "") else None
 
     for field in ("title", "description", "instructions"):
         if field in data:
@@ -962,10 +997,11 @@ def update_assessment(assessment_id: int, data: dict = Depends(json_body), user:
         assessment.attendance_points = get_int(data.get("attendance_points"), 5, 0, name="attendance_points")
     if "allowed_languages" in data:
         assessment.allowed_languages = data.get("allowed_languages") or []
-    if "total_marks" in data:
+    if "total_marks" in data and data.get("total_marks") not in (None, ""):
         assessment.total_marks = get_int(data.get("total_marks"), assessment.total_marks, 0, name="total_marks")
     if "time_limit_minutes" in data:
-        assessment.time_limit_minutes = get_int(data.get("time_limit_minutes"), None, 1, name="time_limit_minutes")
+        raw_tl = data.get("time_limit_minutes")
+        assessment.time_limit_minutes = get_int(raw_tl, None, 1, name="time_limit_minutes") if raw_tl not in (None, "") else None
     if "max_attempts" in data:
         assessment.max_attempts = get_int(data.get("max_attempts"), assessment.max_attempts, 1, name="max_attempts")
     for field in ("shuffle_options", "shuffle_questions", "show_correct_answers"):
@@ -977,6 +1013,8 @@ def update_assessment(assessment_id: int, data: dict = Depends(json_body), user:
         assessment.scheduled_start = parse_dt(data.get("scheduled_start"), "scheduled_start")
     if "scheduled_end" in data:
         assessment.scheduled_end = parse_dt(data.get("scheduled_end"), "scheduled_end")
+    if assessment.scheduled_start and assessment.scheduled_end and assessment.scheduled_end <= assessment.scheduled_start:
+        raise ApiError("End date/time must be after start date/time.", 400, "invalid_schedule")
     if "status" in data and data["status"] in {"draft", "published", "scheduled", "closed"}:
         assessment.status = data["status"]
         if data["status"] == "published" and not assessment.published_at:
@@ -988,31 +1026,26 @@ def update_assessment(assessment_id: int, data: dict = Depends(json_body), user:
         else:
             assessment.start_otp = None
             assessment.finish_otp = None
-    if "pass_mark" in data or "required_level_ids" in data:
-        pm = get_int(data["pass_mark"], None, 0, name="pass_mark") if data.get("pass_mark") is not None else None
-        if "pass_mark" not in data:
-            pm = assessment.pass_mark
-        ids = data["required_level_ids"] if "required_level_ids" in data else assessment.required_level_ids
-        assessment.required_level_ids = _validate_gating(
-            assessment.domain_id, assessment.learning_day_id, pm, ids, assessment.total_marks)
-        assessment.pass_mark = pm
-    assessment.updated_at = now_utc()
-
-    is_locked = assessment.status != "draft" or assessment.attempts.count() > 0
-    if is_locked and ("questions" in data or "is_dynamic" in data or "dynamic_config" in data):
-        raise ApiError(
-            "Cannot modify questions or dynamic allocation rules after an assessment has been published or attempted.",
-            409,
-            "assessment_locked",
-        )
 
     if "questions" in data and isinstance(data["questions"], list):
         for question in list(assessment.questions):
             db.session.delete(question)
         db.session.flush()
         _apply_questions(assessment, data["questions"])
-        if not assessment.total_marks:
+        db.session.flush()
+        db.session.expire(assessment, ["questions"])
+        if data.get("total_marks") in (None, "", 0):
             assessment.total_marks = sum(q.marks for q in assessment.questions)
+
+    if "pass_mark" in data or "required_level_ids" in data or "learning_day_id" in data or domain_changed:
+        pm = get_int(data["pass_mark"], None, 0, name="pass_mark") if data.get("pass_mark") not in (None, "") else (
+            None if "pass_mark" in data else assessment.pass_mark
+        )
+        ids = data["required_level_ids"] if "required_level_ids" in data else assessment.required_level_ids
+        assessment.required_level_ids = _validate_gating(
+            assessment.domain_id, assessment.learning_day_id, pm, ids, assessment.total_marks
+        )
+        assessment.pass_mark = pm
 
     if "is_dynamic" in data or "dynamic_config" in data or ("questions" in data and assessment.is_dynamic):
         next_dynamic = bool(data["is_dynamic"]) if "is_dynamic" in data else bool(assessment.is_dynamic)
@@ -1022,6 +1055,8 @@ def update_assessment(assessment_id: int, data: dict = Depends(json_body), user:
 
     if not assessment.title or len(assessment.title.strip()) < 3:
         raise ApiError("Please provide an assessment title.", 400, "invalid_title")
+    assessment.updated_at = now_utc()
+    audit(user.id, "assessment.update", target_type="Assessment", target_id=assessment.id, description=assessment.title)
     db.session.commit()
     return ok(assessment_public(assessment, include_questions=True, include_answers=True))
 
