@@ -9,6 +9,7 @@ import {
   ExternalLink,
   Layers,
   Mail,
+  Pencil,
   RotateCcw,
   ShieldAlert,
   ShieldCheck,
@@ -190,6 +191,10 @@ export default function AdminStudentDetail() {
   } | null>(null);
   const [reopenReason, setReopenReason] = useState("");
   const [reopening, setReopening] = useState(false);
+  const [editRegOpen, setEditRegOpen] = useState(false);
+  const [regInput, setRegInput] = useState("");
+  const [regError, setRegError] = useState<string | null>(null);
+  const [savingReg, setSavingReg] = useState(false);
 
   if (loading) return <PageLoader label="Loading student profile" />;
   if (error) return <ErrorState message={error} onRetry={reload} />;
@@ -217,6 +222,41 @@ export default function AdminStudentDetail() {
       push(err?.message || "Failed to reopen assessment.", "error");
     } finally {
       setReopening(false);
+    }
+  }
+
+  function openEditRegisterModal() {
+    setRegInput(student.register_number || "");
+    setRegError(null);
+    setEditRegOpen(true);
+  }
+
+  async function saveRegisterNumber() {
+    if (savingReg) return;
+    const normalized = regInput.replace(/\s+/g, "").toUpperCase();
+    if (!normalized) {
+      setRegError("Register number is required.");
+      return;
+    }
+    if (!/^[A-Z0-9][A-Z0-9-]{2,79}$/.test(normalized)) {
+      setRegError("Register number must be 3 to 80 alphanumeric characters (hyphens allowed).");
+      return;
+    }
+    setRegError(null);
+    setSavingReg(true);
+    try {
+      await api.patch(`/admin/students/${student.id}/register-number`, {
+        register_number: normalized,
+      });
+      push("Register number updated across the portal.", "success");
+      setEditRegOpen(false);
+      await reload();
+    } catch (err: any) {
+      const msg = err?.message || "Failed to update register number.";
+      setRegError(msg);
+      push(msg, "error");
+    } finally {
+      setSavingReg(false);
     }
   }
 
@@ -253,7 +293,18 @@ export default function AdminStudentDetail() {
             </div>
             <div>
               <p className="text-xs font-medium uppercase tracking-wide text-slate-400">Register Number</p>
-              <p className="mt-1 font-mono text-sm text-slate-800">{student.register_number || "—"}</p>
+              <div className="mt-1 flex items-center gap-2">
+                <p className="font-mono text-sm text-slate-800">{student.register_number || "—"}</p>
+                <button
+                  type="button"
+                  onClick={openEditRegisterModal}
+                  className="inline-flex h-6 w-6 items-center justify-center rounded-md text-slate-400 transition hover:bg-slate-100 hover:text-brand-600"
+                  title="Edit Register Number"
+                  aria-label="Edit Register Number"
+                >
+                  <Pencil className="h-3.5 w-3.5" />
+                </button>
+              </div>
             </div>
             <div>
               <p className="text-xs font-medium uppercase tracking-wide text-slate-400">Department / Year</p>
@@ -650,6 +701,69 @@ export default function AdminStudentDetail() {
             </Field>
           </div>
         )}
+      </Modal>
+
+      <Modal
+        open={editRegOpen}
+        onClose={() => !savingReg && setEditRegOpen(false)}
+        title="Edit Register Number"
+        subtitle="Updates the student's register number across all portal records without affecting history"
+        size="sm"
+        footer={
+          <>
+            <button
+              type="button"
+              className="btn-secondary"
+              onClick={() => setEditRegOpen(false)}
+              disabled={savingReg}
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              className="btn-primary"
+              onClick={saveRegisterNumber}
+              disabled={savingReg}
+            >
+              {savingReg ? (
+                <>
+                  <Spinner className="h-4 w-4 text-white" />
+                  <span>Saving...</span>
+                </>
+              ) : (
+                "Save Changes"
+              )}
+            </button>
+          </>
+        }
+      >
+        <div className="space-y-4">
+          <div className="rounded-xl border border-slate-200 bg-slate-50 p-3 text-xs text-slate-600">
+            Student: <strong className="text-slate-900">{student.name}</strong> ({student.email})
+          </div>
+          <Field label="Register Number *" error={regError || undefined}>
+            <input
+              type="text"
+              className="input font-mono uppercase"
+              placeholder="e.g. 95072512016"
+              value={regInput}
+              disabled={savingReg}
+              onChange={(e) => {
+                setRegInput(e.target.value);
+                if (regError) setRegError(null);
+              }}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") {
+                  e.preventDefault();
+                  saveRegisterNumber();
+                }
+              }}
+            />
+          </Field>
+          <p className="text-xs text-slate-500">
+            All existing assessments, task submissions, points, and domain enrollments remain linked to this student account.
+          </p>
+        </div>
       </Modal>
     </div>
   );
