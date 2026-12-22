@@ -122,6 +122,50 @@ def points_breakdown(student_id: int) -> dict:
     }
 
 
+def points_breakdown_bulk(student_ids: list[int]) -> dict[int, dict]:
+    """Batch version of points_breakdown for paginated student lists."""
+    empty = {
+        "total": 0,
+        "tasks": 0,
+        "assessments": 0,
+        "betting": 0,
+        "adjustments": 0,
+        "bonus": 0,
+        "penalty": 0,
+        "penalties": 0,
+    }
+    if not student_ids:
+        return {}
+    rows = (
+        db.session.query(
+            PointLedger.student_id,
+            PointLedger.transaction_type,
+            func.coalesce(func.sum(PointLedger.points), 0),
+        )
+        .filter(PointLedger.student_id.in_(student_ids), PointLedger.is_reversed.is_(False))
+        .group_by(PointLedger.student_id, PointLedger.transaction_type)
+        .all()
+    )
+    by_student: dict[int, dict[str, int]] = {sid: {} for sid in student_ids}
+    for sid, tx_type, total in rows:
+        by_student.setdefault(sid, {})[tx_type] = int(total or 0)
+    out: dict[int, dict] = {}
+    for sid in student_ids:
+        breakdown = by_student.get(sid, {})
+        out[sid] = {
+            **empty,
+            "total": sum(breakdown.values()),
+            "tasks": breakdown.get("task_approval", 0),
+            "assessments": breakdown.get("assessment", 0),
+            "betting": breakdown.get("betting_assessment", 0),
+            "adjustments": breakdown.get("adjustment", 0),
+            "bonus": breakdown.get("bonus", 0),
+            "penalty": breakdown.get("penalty", 0),
+            "penalties": breakdown.get("penalty", 0),
+        }
+    return out
+
+
 def find_ledger_entry(
     student_id: int, transaction_type: str, reference_type: str | None, reference_id: int | None
 ):
@@ -1278,70 +1322,94 @@ def _compute_faculty_dashboard(user: User) -> dict:
 
 
 def admin_dashboard() -> dict:
-    students = User.query.filter_by(role="student").count()
-    staff = User.query.filter(User.role.in_(["faculty", "coordinator"])).count()
-    assessments = Assessment.query.count()
-    submissions = AssessmentAttempt.query.filter(
-        AssessmentAttempt.status.in_(["submitted", "graded"])
-    ).count()
+    def _compute() -> dict:
+        students = User.query.filter_by(role="student").count()
+        staff = User.query.filter(User.role.in_(["faculty", "coordinator"])).count()
+        assessments = Assessment.query.count()
+        submissions = AssessmentAttempt.query.filter(
+            AssessmentAttempt.status.in_(["submitted", "graded"])
+        ).count()
 
-    pending_accounts = User.query.filter_by(role="student", approval_status="pending").count()
-    pending_evidence = TaskEvidence.query.filter_by(status="pending").count()
-    open_appeals = Appeal.query.filter(Appeal.status.in_(["open", "in_review"])).count()
-    pending_adjustments = PointAdjustmentRequest.query.filter_by(status="pending").count()
+        pending_accounts = User.query.filter_by(role="student", approval_status="pending").count()
+        pending_evidence = TaskEvidence.query.filter_by(status="pending").count()
+        open_appeals = Appeal.query.filter(Appeal.status.in_(["open", "in_review"])).count()
+        pending_adjustments = PointAdjustmentRequest.query.filter_by(status="pending").count()
 
-    from app.models import AuditLog
+        from app.models import AuditLog
 
-    recent = AuditLog.query.order_by(AuditLog.created_at.desc()).limit(8).all()
-
-    activity = []
-    for offset in range(13, -1, -1):
-        day = business_date() - timedelta(days=offset)
-        start, end = ist_day_bounds_utc(day)
-        activity.append(
-            {
-                "date": day.isoformat(),
-                "submissions": AssessmentAttempt.query.filter(
-                    AssessmentAttempt.submitted_at >= start, AssessmentAttempt.submitted_at < end
-                ).count(),
-                "evidence": TaskEvidence.query.filter(
-                    TaskEvidence.submitted_at >= start, TaskEvidence.submitted_at < end
-                ).count(),
-                "completions": ContentCompletion.query.filter(
-                    ContentCompletion.completed_at >= start, ContentCompletion.completed_at < end
-                ).count(),
-            }
+        recent = (
+            AuditLog.query.options(joinedload(AuditLog.actor))
+            .order_by(AuditLog.created_at.desc())
+            .limit(8)
+            .all()
         )
 
-    return {
-        "total_students": students,
-        "total_staff": staff,
-        "assessments_created": assessments,
-        "total_submissions": submissions,
-        "pending_accounts": pending_accounts,
-        "pending_task_approvals": pending_evidence,
-        "open_appeals": open_appeals,
-        "pending_point_adjustments": pending_adjustments,
-        "platform_activity": activity,
-        "recent_activity": [
+        today = business_date()
+        days_list = [today - timedelta(days=offset) for offset in range(13, -1, -1)]
+        range_start, _ = ist_day_bounds_utc(days_list[0])
+        _, range_end = ist_day_bounds_utc(days_list[-1])
+        tz = ZoneInfo(_get_cfg("INSTITUTION_TIMEZONE", "Asia/Kolkata"))
+
+        def _bucket_counts(model_col):
+            counts: dict[str, int] = {}
+            rows = (
+                db.session.query(model_col)
+                .filter(model_col >= range_start, model_col < range_end)
+                .all()
+            )
+            for (dt_val,) in rows:
+                if dt_val is None:
+                    continue
+                aware = dt_val.replace(tzinfo=UTC) if dt_val.tzinfo is None else dt_val
+                key = aware.astimezone(tz).date().isoformat()
+                counts[key] = counts.get(key, 0) + 1
+            return counts
+
+        sub_counts = _bucket_counts(AssessmentAttempt.submitted_at)
+        ev_counts = _bucket_counts(TaskEvidence.submitted_at)
+        comp_counts = _bucket_counts(ContentCompletion.completed_at)
+
+        activity = [
             {
-                "id": r.id,
-                "actor": r.actor.name if r.actor else "System",
-                "action": r.action,
-                "description": r.description,
-                "created_at": iso(r.created_at),
+                "date": day.isoformat(),
+                "submissions": sub_counts.get(day.isoformat(), 0),
+                "evidence": ev_counts.get(day.isoformat(), 0),
+                "completions": comp_counts.get(day.isoformat(), 0),
             }
-            for r in recent
-        ],
-        "system_status": {
-            "database": "operational",
-            "storage": "cloudinary"
-            if _get_cfg("CLOUDINARY_CLOUD_NAME") and _get_cfg("CLOUDINARY_API_KEY") and _get_cfg("CLOUDINARY_API_SECRET")
-            else "local-fallback",
-            "email": "configured" if _get_cfg("MAIL_SERVER") else "not-configured",
-            "timezone": _get_cfg("INSTITUTION_TIMEZONE", "Asia/Kolkata"),
-        },
-    }
+            for day in days_list
+        ]
+
+        return {
+            "total_students": students,
+            "total_staff": staff,
+            "assessments_created": assessments,
+            "total_submissions": submissions,
+            "pending_accounts": pending_accounts,
+            "pending_task_approvals": pending_evidence,
+            "open_appeals": open_appeals,
+            "pending_point_adjustments": pending_adjustments,
+            "platform_activity": activity,
+            "recent_activity": [
+                {
+                    "id": r.id,
+                    "actor": r.actor.name if r.actor else "System",
+                    "action": r.action,
+                    "description": r.description,
+                    "created_at": iso(r.created_at),
+                }
+                for r in recent
+            ],
+            "system_status": {
+                "database": "operational",
+                "storage": "cloudinary"
+                if _get_cfg("CLOUDINARY_CLOUD_NAME") and _get_cfg("CLOUDINARY_API_KEY") and _get_cfg("CLOUDINARY_API_SECRET")
+                else "local-fallback",
+                "email": "configured" if _get_cfg("MAIL_SERVER") else "not-configured",
+                "timezone": _get_cfg("INSTITUTION_TIMEZONE", "Asia/Kolkata"),
+            },
+        }
+
+    return cached(("admin_dashboard",), 20, _compute)
 
 
 def student_results(

@@ -275,6 +275,12 @@ def download(
             raise ApiError("File could not be retrieved.", 502, "storage_error")
         return ok({"url": url, "expires_in": DEFAULT_SIGNED_URL_TTL_SECONDS})
 
+    inline_cache = (
+        "public, max-age=3600"
+        if not download and key.startswith("avatars/")
+        else ("private, max-age=1800" if not download else "no-store")
+    )
+
     if not getattr(Config, "is_production", False) and local_exists(key):
         path = read_local(key)
         media_type = mimetypes.guess_type(resolved_name)[0] or mimetypes.guess_type(path.name)[0] or "application/octet-stream"
@@ -283,6 +289,7 @@ def download(
             media_type=media_type,
             filename=resolved_name,
             content_disposition_type=disposition,
+            headers={"Cache-Control": inline_cache},
         )
 
     if cloudinary_configured():
@@ -313,7 +320,10 @@ def download(
         return StreamingResponse(
             _iter_remote(),
             media_type=remote_ct,
-            headers={"Content-Disposition": f'{disposition}; filename="{resolved_name}"'},
+            headers={
+                "Content-Disposition": f'{disposition}; filename="{resolved_name}"',
+                "Cache-Control": inline_cache,
+            },
         )
 
     raise ApiError("File not found.", 404, "not_found")
