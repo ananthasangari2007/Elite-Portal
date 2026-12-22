@@ -104,6 +104,8 @@ export function Avatar({ name, src, size = 40 }: { name?: string | null; src?: s
     <img
       src={resolvedSrc}
       alt={name || "avatar"}
+      loading="lazy"
+      decoding="async"
       onError={() => setImgFailed(true)}
       className="rounded-full object-cover shrink-0"
       style={{ width: size, height: size }}

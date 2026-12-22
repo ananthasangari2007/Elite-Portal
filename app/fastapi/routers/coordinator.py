@@ -13,7 +13,7 @@ from fastapi import APIRouter, Depends, File, Form, Query, Request, Response, Up
 from fastapi.responses import PlainTextResponse
 from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import func
-from sqlalchemy.orm import selectinload
+from sqlalchemy.orm import joinedload, selectinload
 
 from app import db
 from app.fastapi.auth import ApiError, require_roles
@@ -64,6 +64,7 @@ from app.services.portal import (
     notify,
     now_utc,
     points_breakdown,
+    points_breakdown_bulk,
     reverse_points,
     scope_domain_ids,
     student_ids_in_domains,
@@ -1320,12 +1321,49 @@ def students(
         query = query.filter((User.name.ilike(term)) | (User.register_number.ilike(term)) | (User.email.ilike(term)))
     query = query.order_by(User.name.asc())
     paged = paginate(query, page=page, per_page=per_page, default_per_page=25)
+    page_students = paged["items"]
+    page_ids = [s.id for s in page_students]
 
+    published_total = (
+        LearningDay.query.filter(
+            LearningDay.domain_id.in_(domain_ids or [-1]),
+            LearningDay.status == "published",
+        ).count()
+        if domain_ids
+        else 0
+    )
+    completed_by_student: dict[int, int] = {}
+    attempts_by_student: dict[int, int] = {}
+    if page_ids:
+        if domain_ids:
+            comp_rows = (
+                db.session.query(ContentCompletion.student_id, func.count(func.distinct(LearningDay.id)))
+                .join(LearningDay, LearningDay.id == ContentCompletion.learning_day_id)
+                .filter(
+                    ContentCompletion.student_id.in_(page_ids),
+                    ContentCompletion.is_day_complete.is_(True),
+                    LearningDay.domain_id.in_(domain_ids),
+                    LearningDay.status == "published",
+                )
+                .group_by(ContentCompletion.student_id)
+                .all()
+            )
+            completed_by_student = {sid: int(cnt or 0) for sid, cnt in comp_rows}
+        att_rows = (
+            db.session.query(AssessmentAttempt.student_id, func.count(AssessmentAttempt.id))
+            .filter(
+                AssessmentAttempt.student_id.in_(page_ids),
+                AssessmentAttempt.status.in_(["submitted", "graded"]),
+            )
+            .group_by(AssessmentAttempt.student_id)
+            .all()
+        )
+        attempts_by_student = {sid: int(cnt or 0) for sid, cnt in att_rows}
+
+    points_map = points_breakdown_bulk(page_ids)
     items = []
-    for student in paged["items"]:
-        progress = [domain_progress(student.id, d_id) for d_id in domain_ids]
-        completed = sum(p["completed_days"] for p in progress)
-        published = sum(p["published_days"] for p in progress)
+    for student in page_students:
+        completed = completed_by_student.get(student.id, 0)
         items.append(
             {
                 "id": student.id,
@@ -1335,13 +1373,10 @@ def students(
                 "department": student.department,
                 "status": "active" if student.is_active_account else "inactive",
                 "completed_days": completed,
-                "published_days": published,
-                "completion_percent": round(completed / published * 100) if published else 0,
-                **points_breakdown(student.id),
-                "assessment_attempts": AssessmentAttempt.query.filter(
-                    AssessmentAttempt.student_id == student.id,
-                    AssessmentAttempt.status.in_(["submitted", "graded"]),
-                ).count(),
+                "published_days": published_total,
+                "completion_percent": round(completed / published_total * 100) if published_total else 0,
+                **points_map[student.id],
+                "assessment_attempts": attempts_by_student.get(student.id, 0),
             }
         )
     return ok(items, meta=paged["meta"])
@@ -1477,39 +1512,69 @@ def student_progress(
 
     query = query.order_by(User.name.asc())
     paged = paginate(query, page=page, per_page=per_page, default_per_page=20, max_per_page=100)
+    page_students = paged["items"]
+    page_ids = [s.id for s in page_students]
 
-    domain_day_counts = {
-        d_id: LearningDay.query.filter_by(domain_id=d_id, status="published").count()
-        for d_id in domain_ids
-    }
+    day_count_rows = (
+        db.session.query(LearningDay.domain_id, func.count(LearningDay.id))
+        .filter(LearningDay.domain_id.in_(domain_ids or [-1]), LearningDay.status == "published")
+        .group_by(LearningDay.domain_id)
+        .all()
+    )
+    domain_day_counts = {did: int(cnt or 0) for did, cnt in day_count_rows}
 
-    items = []
-    for s in paged["items"]:
-        enrolled = (
-            StudentDomainEnrollment.query.filter(
-                StudentDomainEnrollment.student_id == s.id,
-                StudentDomainEnrollment.is_active == True,
+    enrolled_by_student: dict[int, list[StudentDomainEnrollment]] = {sid: [] for sid in page_ids}
+    comp_by_student_domain: dict[tuple[int, int], int] = {}
+    att_by_student_domain: dict[tuple[int, int], int] = {}
+    if page_ids:
+        enroll_rows = (
+            StudentDomainEnrollment.query.options(joinedload(StudentDomainEnrollment.domain))
+            .filter(
+                StudentDomainEnrollment.student_id.in_(page_ids),
+                StudentDomainEnrollment.is_active.is_(True),
                 StudentDomainEnrollment.domain_id.in_(domain_ids or [-1]),
-            ).all()
+            )
+            .all()
         )
+        for e in enroll_rows:
+            enrolled_by_student.setdefault(e.student_id, []).append(e)
+
+        comp_rows = (
+            db.session.query(ContentCompletion.student_id, LearningDay.domain_id, func.count(ContentCompletion.id))
+            .join(LearningDay, LearningDay.id == ContentCompletion.learning_day_id)
+            .filter(
+                ContentCompletion.student_id.in_(page_ids),
+                ContentCompletion.is_day_complete.is_(True),
+                LearningDay.domain_id.in_(domain_ids or [-1]),
+            )
+            .group_by(ContentCompletion.student_id, LearningDay.domain_id)
+            .all()
+        )
+        comp_by_student_domain = {(sid, did): int(cnt or 0) for sid, did, cnt in comp_rows}
+
+        att_rows = (
+            db.session.query(AssessmentAttempt.student_id, Assessment.domain_id, func.count(AssessmentAttempt.id))
+            .join(Assessment, Assessment.id == AssessmentAttempt.assessment_id)
+            .filter(
+                AssessmentAttempt.student_id.in_(page_ids),
+                Assessment.domain_id.in_(domain_ids or [-1]),
+            )
+            .group_by(AssessmentAttempt.student_id, Assessment.domain_id)
+            .all()
+        )
+        att_by_student_domain = {(sid, did): int(cnt or 0) for sid, did, cnt in att_rows}
+
+    points_map = points_breakdown_bulk(page_ids)
+    items = []
+    for s in page_students:
+        enrolled = enrolled_by_student.get(s.id, [])
         enrolled_domain_ids = [e.domain_id for e in enrolled]
         enrolled_domain_names = [e.domain.name for e in enrolled if e.domain]
 
         total_days = sum(domain_day_counts.get(did, 0) for did in enrolled_domain_ids)
-        completed_days = (
-            ContentCompletion.query.join(LearningDay, LearningDay.id == ContentCompletion.learning_day_id)
-            .filter(
-                ContentCompletion.student_id == s.id,
-                ContentCompletion.is_day_complete == True,
-                LearningDay.domain_id.in_(enrolled_domain_ids or [-1]),
-            )
-            .count()
-        )
+        completed_days = sum(comp_by_student_domain.get((s.id, did), 0) for did in enrolled_domain_ids)
         pct = round((completed_days / total_days) * 100) if total_days > 0 else 0
-        attempts_count = AssessmentAttempt.query.join(Assessment, Assessment.id == AssessmentAttempt.assessment_id).filter(
-            AssessmentAttempt.student_id == s.id,
-            Assessment.domain_id.in_(enrolled_domain_ids or [-1]),
-        ).count()
+        attempts_count = sum(att_by_student_domain.get((s.id, did), 0) for did in enrolled_domain_ids)
 
         items.append({
             "id": s.id,
@@ -1522,7 +1587,7 @@ def student_progress(
             "completed_days": completed_days,
             "completion_percent": pct,
             "assessments_taken": attempts_count,
-            "total_points": points_breakdown(s.id)["total"],
+            "total_points": points_map.get(s.id, {}).get("total", 0),
         })
 
     return ok(items, meta=paged["meta"])

@@ -121,14 +121,26 @@ def users(
         )
     query = query.order_by(User.role.asc(), User.name.asc())
     paged = paginate(query, page=page, per_page=per_page, default_per_page=25)
+    page_ids = [u.id for u in paged["items"]]
+    domains_by_user: dict[int, list[dict]] = {uid: [] for uid in page_ids}
+    if page_ids:
+        from sqlalchemy.orm import joinedload
+
+        assignments = (
+            DomainAssignment.query.options(joinedload(DomainAssignment.domain))
+            .filter(DomainAssignment.user_id.in_(page_ids))
+            .all()
+        )
+        for a in assignments:
+            if a.domain:
+                domains_by_user.setdefault(a.user_id, []).append(
+                    {"id": a.domain.id, "name": a.domain.name, "type": a.assignment_type}
+                )
 
     items = []
     for u in paged["items"]:
         data = user_public(u)
-        data["domains"] = [
-            {"id": a.domain.id, "name": a.domain.name, "type": a.assignment_type}
-            for a in DomainAssignment.query.filter_by(user_id=u.id).all()
-        ]
+        data["domains"] = domains_by_user.get(u.id, [])
         items.append(data)
     return ok(items, meta=paged["meta"])
 
