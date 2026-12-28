@@ -40,6 +40,7 @@ from app.models import (
     SystemSetting,
     User,
 )
+from app.services.assessment_reopen import reopen_for
 from app.services.portal import admin_dashboard, audit, domain_ids_for, notify, now_utc
 from app.services.proctoring import list_terminated_attempts
 from app.services.student_authorization import get_student_email_authorization
@@ -413,7 +414,7 @@ def assessment_registry(
     if domain_id:
         query = query.filter(Assessment.domain_id == domain_id)
     if status:
-        query = query.filter(Assessment.status == status)
+        query = query.filter(Assessment.current_status == status)
     if type:
         query = query.filter(Assessment.assessment_type == type)
     query = query.order_by(Assessment.created_at.desc())
@@ -441,15 +442,19 @@ async def reopen_assessment(
     if assessment is None:
         raise ApiError("Assessment not found.", 404, "not_found")
     data = await request.json() if (await request.body()) else {}
-    assessment.status = "published"
-    if data.get("scheduled_end"):
-        assessment.scheduled_end = parse_dt(data.get("scheduled_end"), "scheduled_end")
+    reopen_for(
+        assessment,
+        data.get("audience"),
+        current_user.id,
+        parse_dt(data.get("scheduled_end"), "scheduled_end"),
+        ignore_window=bool(data.get("ignore_window")),
+    )
     audit(
         current_user.id,
         "assessment.reopen",
         target_type="Assessment",
         target_id=assessment.id,
-        description="Assessment reopened (permission-restricted)",
+        description=f"Assessment reopened for {data['audience']} students",
     )
     db.session.commit()
     return ok(assessment_public(assessment))

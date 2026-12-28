@@ -61,6 +61,7 @@ from app.models.platform import (
 )
 from app.models.user import User
 from app.services.assessment_allocation import allocate_questions_for_attempt, get_allocated_questions
+from app.services.assessment_reopen import attended_before, unused_unlock_attempts
 from app.services.levels import level_state, missing_levels, previous_level
 from app.services.otp import code_for
 from app.services.portal import (
@@ -283,9 +284,14 @@ def _student_assessment_access(
     has_student_unlock = any(a.authorization_type == "student_unlock" and a.student_id == student_id for a in active_auths)
     has_proctor_open = any(a.authorization_type in ("proctor_open", "admin_release") for a in active_auths)
 
-    extra_attempts = sum(a.extra_attempts for a in active_auths if a.authorization_type == "student_unlock")
+    extra_attempts = sum(a.extra_attempts for a in active_auths if a.authorization_type in ("student_unlock", "reopen_extra"))
     total_allowed_attempts = assessment.max_attempts + extra_attempts
     attempts_remaining = max(total_allowed_attempts - completed_count, 0)
+    if attempts_remaining:
+        marker = next((a for a in active_auths if a.authorization_type == "remaining_only"), None)
+        if marker and attended_before(assessment.id, student_id, marker.created_at):
+            # Reopened for the remaining students only: just an unlock granted to this student still counts.
+            attempts_remaining = min(attempts_remaining, unused_unlock_attempts(student_id, active_auths))
 
     if has_missing_levels is None:
         has_missing_levels = bool(missing_levels(student_id, assessment)) if assessment.required_level_ids else False
@@ -632,7 +638,7 @@ def learning_day_detail(day_id: int, user: User = Depends(require_roles("student
             "domain": domain_public(day.domain, include_counts=False),
             "completed": bool(completion and completion.is_day_complete),
             "completed_at": iso(completion.completed_at) if completion else None,
-            "assessments": [assessment_public(a) for a in day.assessments.all() if a.status == "published"],
+            "assessments": [assessment_public(a) for a in day.assessments.all() if a.is_released],
         }
     )
 

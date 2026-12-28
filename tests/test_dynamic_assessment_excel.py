@@ -506,12 +506,12 @@ def test_security_rbac_idor_and_post_release_lock(client):
     assert client.get(f"/api/v1/coordinator/assessments/{pub_id}", headers=other_h).status_code == 403
     assert client.patch(f"/api/v1/coordinator/assessments/{pub_id}", headers=other_h, json={"title": "Hacked"}).status_code == 403
 
-    # Coordinator cannot modify questions/dynamic_config or import Excel into published assessment
+    # Per-student counts stay editable until a student attempts; Excel import into a published assessment does not
     assert client.patch(
         f"/api/v1/coordinator/assessments/{pub_id}",
         headers=coord_h,
         json={"is_dynamic": True, "dynamic_config": {"mcq_per_student": 1}},
-    ).status_code == 409
+    ).status_code == 200
     assert client.post(
         "/api/v1/coordinator/assessments/upload-mcq",
         headers=coord_h,

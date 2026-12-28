@@ -1,5 +1,6 @@
 from datetime import datetime
-from sqlalchemy import text
+from sqlalchemy import and_, case, text
+from sqlalchemy.ext.hybrid import hybrid_property
 
 from app import db
 
@@ -53,6 +54,33 @@ class Assessment(db.Model):
                                 order_by="AssessmentQuestion.display_order", cascade="all, delete-orphan")
     attempts = db.relationship("AssessmentAttempt", back_populates="assessment", lazy="dynamic")
     creator = db.relationship("User", foreign_keys=[created_by])
+
+    @hybrid_property
+    def current_status(self):
+        """Status right now: a scheduled assessment is published once its start time passes.
+
+        Derived on read, so nothing has to rewrite the stored status when the clock ticks over.
+        """
+        if self.status not in ("published", "scheduled"):
+            return self.status
+        if self.scheduled_start and self.scheduled_start > datetime.utcnow():
+            return "scheduled"
+        return "published"
+
+    @current_status.inplace.expression
+    @classmethod
+    def _current_status_expression(cls):
+        live = cls.status.in_(("published", "scheduled"))
+        return case(
+            (and_(live, cls.scheduled_start > datetime.utcnow()), "scheduled"),
+            (live, "published"),
+            else_=cls.status,
+        )
+
+    @property
+    def is_released(self):
+        """Published by staff, or scheduled with its start time reached."""
+        return self.status == "published" or self.current_status == "published"
 
     @property
     def is_available(self):
@@ -244,7 +272,9 @@ class AssessmentAuthorization(db.Model):
     student_id = db.Column(db.Integer, db.ForeignKey("user.id"), nullable=True, index=True)
     authorized_by = db.Column(db.Integer, db.ForeignKey("user.id"), nullable=False, index=True)
     authorization_type = db.Column(db.String(50), nullable=False, default="student_unlock")
-    # Types: student_unlock | proctor_open | admin_release
+    # Types: student_unlock | proctor_open | admin_release | reopen_extra | remaining_only
+    # reopen_extra adds attempts without bypassing the window or a closed assessment.
+    # remaining_only (student_id NULL) bars students who attended before created_at.
     extra_attempts = db.Column(db.Integer, default=1, nullable=False)
     source_attempt_id = db.Column(db.Integer, db.ForeignKey("assessment_attempt.id"), nullable=True, index=True)
     valid_until = db.Column(db.DateTime, nullable=True)

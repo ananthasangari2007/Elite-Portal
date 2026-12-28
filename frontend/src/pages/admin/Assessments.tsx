@@ -1,11 +1,10 @@
 import { Fragment, useState } from "react";
 import { Link } from "react-router-dom";
 import { ClipboardCheck, ExternalLink, RotateCcw, ShieldAlert } from "lucide-react";
-import { api } from "../../lib/api";
 import { useApi } from "../../lib/hooks";
-import { formatDateTime, fromIstInput, humanize } from "../../lib/format";
-import { Badge, Card, EmptyState, ErrorState, Field, Modal, PageHeader, Pagination, PageLoader, Spinner, StatusBadge } from "../../components/ui";
-import { useToast } from "../../components/ui/Toast";
+import { formatDateTime, humanize } from "../../lib/format";
+import { Badge, Card, EmptyState, ErrorState, Field, PageHeader, Pagination, PageLoader, StatusBadge } from "../../components/ui";
+import { ReopenAssessmentModal } from "../../components/ReopenAssessmentModal";
 
 const STATUSES = ["draft", "scheduled", "published", "closed"];
 const TYPES = ["mcq", "coding", "mixed"];
@@ -108,8 +107,9 @@ export default function AdminAssessments() {
       <TerminatedAttempts />
 
       {reopen && (
-        <ReopenModal
+        <ReopenAssessmentModal
           assessment={reopen}
+          portal="admin"
           onClose={() => setReopen(null)}
           onSaved={() => { setReopen(null); reload(); }}
         />
@@ -206,58 +206,5 @@ function TerminatedAttempts() {
         </>
       )}
     </Card>
-  );
-}
-
-function ReopenModal({ assessment, onClose, onSaved }: { assessment: any; onClose: () => void; onSaved: () => void }) {
-  const [scheduledEnd, setScheduledEnd] = useState("");
-  const [forAll, setForAll] = useState(false);
-  const [busy, setBusy] = useState(false);
-  const { push } = useToast();
-
-  async function submit() {
-    setBusy(true);
-    try {
-      await api.post(`/admin/assessments/${assessment.id}/reopen`, {
-        scheduled_end: fromIstInput(scheduledEnd),
-      });
-      // Release-for-all lifts schedule locks for every student; it does not add attempts.
-      if (forAll) await api.post(`/admin/assessments/${assessment.id}/auto-release`);
-      push("Assessment reopened.", "success");
-      onSaved();
-    } catch (err: any) {
-      push(err.message, "error");
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  return (
-    <Modal
-      open
-      onClose={onClose}
-      title="Reopen assessment"
-      subtitle={assessment.title}
-      size="sm"
-      footer={
-        <>
-          <button className="btn-secondary" onClick={onClose} disabled={busy}>Cancel</button>
-          <button className="btn-primary" onClick={submit} disabled={busy}>
-            {busy ? <Spinner className="text-white" /> : "Reopen"}
-          </button>
-        </>
-      }
-    >
-      <div className="space-y-4">
-        <p className="text-sm text-slate-600">Reopening sets the assessment back to <strong>published</strong>. Optionally extend the closing window.</p>
-        <Field label="New scheduled end" hint="Leave blank to keep the existing window.">
-          <input type="datetime-local" className="input" value={scheduledEnd} onChange={(e) => setScheduledEnd(e.target.value)} />
-        </Field>
-        <label className="flex items-center gap-2 text-sm text-slate-700">
-          <input type="checkbox" checked={forAll} onChange={(e) => setForAll(e.target.checked)} />
-          Release to all students (ignore schedule window)
-        </label>
-      </div>
-    </Modal>
   );
 }

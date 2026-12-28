@@ -23,6 +23,7 @@ export default function CoordinatorSubmissions() {
 
   const { data, meta, loading } = useApi<any[]>("/coordinator/submissions", params);
   const { data: domains } = useApi<any[]>("/coordinator/domains");
+  const { data: assessments } = useApi<any[]>("/coordinator/submissions/assessments");
 
   return (
     <div>
@@ -38,10 +39,18 @@ export default function CoordinatorSubmissions() {
             </select>
           </Field>
           <Field label="Domain">
-            <select className="input" value={domainId} onChange={(e) => { setPage(1); setDomainId(e.target.value); }}>
+            <select className="input" value={domainId} onChange={(e) => { setPage(1); setAssessmentId(""); setDomainId(e.target.value); }}>
               <option value="">All domains</option>
               {domains?.map((d) => (
                 <option key={d.id} value={d.id}>{d.name}</option>
+              ))}
+            </select>
+          </Field>
+          <Field label="Assessment">
+            <select className="input" value={assessmentId} onChange={(e) => { setPage(1); setAssessmentId(e.target.value); }}>
+              <option value="">All assessments</option>
+              {assessments?.filter((a) => !domainId || String(a.domain_id) === domainId).map((a) => (
+                <option key={a.id} value={a.id}>{a.title}</option>
               ))}
             </select>
           </Field>

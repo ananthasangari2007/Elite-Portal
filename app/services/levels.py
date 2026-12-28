@@ -5,12 +5,12 @@ from app.models import Assessment, AssessmentAttempt, ContentCompletion, Learnin
 
 def level_assessment(day):
     """The published level assessment that gates this day, or None."""
-    return (
-        Assessment.query.filter_by(learning_day_id=day.id, status="published")
+    rows = (
+        Assessment.query.filter_by(learning_day_id=day.id)
         .filter(Assessment.pass_mark.isnot(None))
         .order_by(Assessment.id)
-        .first()
     )
+    return next((a for a in rows if a.is_released), None)
 
 
 def best_score(student_id, assessment_id):
