@@ -50,8 +50,16 @@ class Assessment(db.Model):
 
     domain = db.relationship("Domain", back_populates="assessments")
     learning_day = db.relationship("LearningDay", back_populates="assessments")
-    questions = db.relationship("AssessmentQuestion", back_populates="assessment",
-                                order_by="AssessmentQuestion.display_order", cascade="all, delete-orphan")
+    # Current questions only. Replaced versions stay in all_questions for older attempts.
+    questions = db.relationship(
+        "AssessmentQuestion",
+        primaryjoin="and_(Assessment.id == AssessmentQuestion.assessment_id, "
+                    "AssessmentQuestion.active_until.is_(None))",
+        order_by="AssessmentQuestion.display_order",
+        viewonly=True,
+    )
+    all_questions = db.relationship("AssessmentQuestion", back_populates="assessment",
+                                    order_by="AssessmentQuestion.display_order", cascade="all, delete-orphan")
     attempts = db.relationship("AssessmentAttempt", back_populates="assessment", lazy="dynamic")
     creator = db.relationship("User", foreign_keys=[created_by])
 
@@ -121,12 +129,16 @@ class AssessmentQuestion(db.Model):
     explanation = db.Column(db.Text)
     # For MCQ: correct option stored server-side
     created_at = db.Column(db.DateTime, default=datetime.utcnow, nullable=False)
+    # Set only by corrections made after students attempted: a corrected copy starts at
+    # active_from, and the version it replaced ends at active_until.
+    active_from = db.Column(db.DateTime, nullable=True)
+    active_until = db.Column(db.DateTime, nullable=True)
 
     __table_args__ = (
         db.Index("ix_assessment_question_pool", "assessment_id", "question_type"),
     )
 
-    assessment = db.relationship("Assessment", back_populates="questions")
+    assessment = db.relationship("Assessment", back_populates="all_questions")
     options = db.relationship("AssessmentOption", back_populates="question",
                               order_by="AssessmentOption.display_order", cascade="all, delete-orphan")
     test_cases = db.relationship("TestCase", back_populates="question", cascade="all, delete-orphan")

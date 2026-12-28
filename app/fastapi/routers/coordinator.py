@@ -49,6 +49,7 @@ from app.models.domain import (
 )
 from app.models.practice import PracticeQuestion
 from app.models.user import User
+from app.services.assessment_allocation import get_allocated_questions
 from app.services.assessment_reopen import reopen_for
 from app.services.otp import STEP_SECONDS, code_for, seconds_left
 from app.services.portal import (
@@ -368,11 +369,13 @@ def generate_assessment_otp(
     return ok(_otp_payload(a))
 
 
-def _apply_questions(assessment: Assessment, questions_payload: list):
+def _build_questions(assessment: Assessment, questions_payload: list) -> list[AssessmentQuestion]:
+    """Validate the payload and return new questions that are not yet in the session."""
+    built = []
     for q_index, q in enumerate(questions_payload, start=1):
         # The builder nests constraints, samples and test cases under `coding`.
         q = {**q, **(q.get("coding") or {})}
-        qtype =(q.get("question_type") or "mcq").strip().lower()
+        qtype = (q.get("question_type") or "mcq").strip().lower()
         if qtype not in {"mcq", "coding"}:
             raise ApiError("Question type must be mcq or coding.", 400, "invalid_question")
         text = (q.get("question_text") or "").strip()
@@ -394,34 +397,94 @@ def _apply_questions(assessment: Assessment, questions_payload: list):
             allowed_languages=q.get("allowed_languages") or None,
             explanation=q.get("explanation"),
         )
-        db.session.add(question)
-        db.session.flush()
 
         if qtype == "mcq":
             options = q.get("options") or []
             if len(options) < 2:
                 raise ApiError("MCQ questions need at least two options.", 400, "invalid_options")
-            for o_index, option in enumerate(options, start=1):
-                db.session.add(
-                    AssessmentOption(
-                        question_id=question.id,
-                        option_text=(option.get("option_text") or "").strip() or f"Option {o_index}",
-                        is_correct=bool(option.get("is_correct")),
-                        display_order=o_index,
-                    )
+            question.options = [
+                AssessmentOption(
+                    option_text=(option.get("option_text") or "").strip() or f"Option {o_index}",
+                    is_correct=bool(option.get("is_correct")),
+                    display_order=o_index,
                 )
+                for o_index, option in enumerate(options, start=1)
+            ]
         else:
-            for t_index, case in enumerate(q.get("test_cases") or [], start=1):
-                db.session.add(
-                    TestCase(
-                        question_id=question.id,
-                        input_data=case.get("input_data"),
-                        expected_output=case.get("expected_output") or "",
-                        points=get_int(case.get("points"), 0, 0, name="points"),
-                        is_sample=bool(case.get("is_sample")),
-                        display_order=t_index,
-                    )
+            question.test_cases = [
+                TestCase(
+                    input_data=case.get("input_data"),
+                    expected_output=case.get("expected_output") or "",
+                    points=get_int(case.get("points"), 0, 0, name="points"),
+                    is_sample=bool(case.get("is_sample")),
+                    display_order=t_index,
                 )
+                for t_index, case in enumerate(q.get("test_cases") or [], start=1)
+            ]
+        built.append(question)
+    return built
+
+
+def _apply_questions(assessment: Assessment, questions_payload: list):
+    db.session.add_all(_build_questions(assessment, questions_payload))
+    db.session.flush()
+
+
+def _question_content(q: AssessmentQuestion) -> tuple:
+    """Everything a student or the grader sees, with blank and missing values treated alike."""
+    return (
+        q.question_type,
+        (q.question_text or "").strip(),
+        q.marks,
+        *(
+            (getattr(q, field) or "").strip()
+            for field in (
+                "title", "difficulty", "input_format", "output_format", "constraints",
+                "sample_input", "sample_output", "explanation",
+            )
+        ),
+        tuple(q.allowed_languages or ()),
+        tuple(
+            ((o.option_text or "").strip(), bool(o.is_correct))
+            for o in sorted(q.options, key=lambda o: o.display_order)
+        ),
+        tuple(
+            (t.input_data or "", t.expected_output or "", t.points or 0, bool(t.is_sample))
+            for t in sorted(q.test_cases, key=lambda t: t.display_order)
+        ),
+    )
+
+
+def _correct_questions(assessment: Assessment, questions_payload: list) -> bool:
+    """Replace questions without touching the versions students already attempted.
+
+    Unchanged questions keep their row. Everything else is added as a new row, and the
+    row it replaces is only marked as ended. Returns whether anything changed.
+    """
+    wanted = sorted(_build_questions(assessment, questions_payload), key=lambda q: q.display_order)
+    current = list(assessment.questions)
+    if [_question_content(q) for q in wanted] == [_question_content(q) for q in current]:
+        return False
+    if not wanted:
+        raise ApiError("Keep at least one question.", 400, "empty_assessment")
+
+    now = now_utc()
+    unused = [(q, _question_content(q)) for q in current]
+    position = 0
+    for question in wanted:
+        content = _question_content(question)
+        kept = next((pair for pair in unused if pair[1] == content and pair[0].display_order > position), None)
+        if kept:
+            unused.remove(kept)
+            position = kept[0].display_order
+            continue
+        position += 1
+        question.display_order = position
+        question.active_from = now
+        db.session.add(question)
+    for question, _ in unused:
+        question.active_until = now
+    return True
 
 
 def _record_grading(attempt: AssessmentAttempt, user_id: int, action: str, previous_score: Optional[int], feedback: Optional[str]):
@@ -970,19 +1033,9 @@ def update_assessment(assessment_id: int, data: dict = Depends(json_body), user:
     requested_domain_id = data.get("domain_id")
     domain_changed = requested_domain_id is not None and int(requested_domain_id) != assessment.domain_id
     type_changed = "assessment_type" in data and (data.get("assessment_type") or "").strip().lower() != assessment.assessment_type
-    if has_attempts and (
-        "questions" in data
-        or domain_changed
-        or type_changed
-    ):
+    if has_attempts and (domain_changed or type_changed):
         raise ApiError(
-            "Cannot modify questions, type, or domain after students have attempted this assessment.",
-            409,
-            "assessment_locked",
-        )
-    if has_attempts and ("is_dynamic" in data or "dynamic_config" in data):
-        raise ApiError(
-            "Cannot modify dynamic allocation rules after students have attempted this assessment.",
+            "Cannot modify type or domain after students have attempted this assessment.",
             409,
             "assessment_locked",
         )
@@ -1042,13 +1095,17 @@ def update_assessment(assessment_id: int, data: dict = Depends(json_body), user:
             assessment.finish_otp = None
 
     if "questions" in data and isinstance(data["questions"], list):
-        for question in list(assessment.questions):
-            db.session.delete(question)
+        if has_attempts:
+            questions_changed = _correct_questions(assessment, data["questions"])
+        else:
+            questions_changed = True
+            for question in list(assessment.questions):
+                db.session.delete(question)
+            db.session.flush()
+            _apply_questions(assessment, data["questions"])
         db.session.flush()
-        _apply_questions(assessment, data["questions"])
-        db.session.flush()
-        db.session.expire(assessment, ["questions"])
-        if data.get("total_marks") in (None, "", 0):
+        db.session.expire(assessment, ["questions", "all_questions"])
+        if questions_changed and data.get("total_marks") in (None, "", 0):
             assessment.total_marks = sum(q.marks for q in assessment.questions)
 
     if "pass_mark" in data or "required_level_ids" in data or "learning_day_id" in data or domain_changed:
@@ -1204,7 +1261,7 @@ def submission_detail(attempt_id: int, user: User = Depends(require_roles("coord
                 None,
             ),
         }
-        for q in attempt.assessment.questions
+        for q in get_allocated_questions(attempt.assessment, attempt)
     ]
     detail["grading_history"] = [
         {

@@ -291,7 +291,7 @@ export default function AssessmentBuilder() {
   const hasPerStudentError = Boolean(codingPerError || mcqPerError);
 
   const isEditing = editingAssessmentId !== null;
-  const isQuestionEditLocked = isEditing && editingAttemptCount > 0;
+  const hasAttempts = isEditing && editingAttemptCount > 0;
 
   function resetFormState() {
     setEditingAssessmentId(null);
@@ -472,7 +472,7 @@ export default function AssessmentBuilder() {
       push("Scheduled End Time must be after the start time.", "error");
       return;
     }
-    if (!isQuestionEditLocked && (codingPerError || mcqPerError)) {
+    if (codingPerError || mcqPerError) {
       push(codingPerError || mcqPerError || "Fix per-student question counts.", "error");
       return;
     }
@@ -510,22 +510,22 @@ export default function AssessmentBuilder() {
       };
 
       if (isEditing) {
-        if (!isQuestionEditLocked) {
+        if (!hasAttempts) {
           basePayload.domain_id = Number(formDomainId);
           basePayload.assessment_type = actualType;
-          basePayload.is_dynamic = isDynamic;
-          basePayload.dynamic_config = isDynamic ? { coding_per_student: codingPer, mcq_per_student: mcqPer } : {};
-          basePayload.questions = questions.map((q) => ({
-            question_type: q.question_type,
-            title: q.title,
-            question_text: q.question_text,
-            difficulty: q.difficulty,
-            marks: Number(q.marks || 0),
-            explanation: q.explanation,
-            options: q.question_type === "mcq" ? q.options : undefined,
-            coding: q.question_type === "coding" ? q.coding : undefined,
-          }));
         }
+        basePayload.is_dynamic = isDynamic;
+        basePayload.dynamic_config = isDynamic ? { coding_per_student: codingPer, mcq_per_student: mcqPer } : {};
+        basePayload.questions = questions.map((q) => ({
+          question_type: q.question_type,
+          title: q.title,
+          question_text: q.question_text,
+          difficulty: q.difficulty,
+          marks: Number(q.marks || 0),
+          explanation: q.explanation,
+          options: q.question_type === "mcq" ? q.options : undefined,
+          coding: q.question_type === "coding" ? q.coding : undefined,
+        }));
         await api.patch(`/coordinator/assessments/${editingAssessmentId}`, basePayload);
         setShowModal(false);
         resetFormState();
@@ -729,7 +729,7 @@ export default function AssessmentBuilder() {
             <button
               className="btn-primary"
               onClick={() => (isEditing ? setConfirmSaveModal(true) : saveAssessment())}
-              disabled={saving || !form.title.trim() || (!isQuestionEditLocked && hasPerStudentError)}
+              disabled={saving || !form.title.trim() || hasPerStudentError}
             >
               {saving ? "Saving..." : isEditing ? "Save Changes" : "Create Assessment"}
             </button>
@@ -737,11 +737,11 @@ export default function AssessmentBuilder() {
         }
       >
         <div className="space-y-5 text-sm">
-          {isQuestionEditLocked && (
+          {hasAttempts && (
             <div className="flex items-start gap-2 rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs text-amber-800">
               <AlertCircle className="h-4 w-4 shrink-0 mt-0.5" />
               <span>
-                This assessment already has <strong>{editingAttemptCount}</strong> student attempt(s). Questions, domain, and assessment type are locked to preserve existing submissions and results; you can still update the title, description, schedule, duration, and settings.
+                This assessment already has <strong>{editingAttemptCount}</strong> student attempt(s). They keep the questions, answers, and scores they already have. Corrections to questions, options, test cases, or questions per student apply only to attempts started after you save. Domain and question format cannot be changed.
               </span>
             </div>
           )}
@@ -784,7 +784,7 @@ export default function AssessmentBuilder() {
                     // Levels belong to a domain, so the previous choice no longer applies.
                     setForm({ ...form, learning_day_id: "", required_level_ids: [] });
                   }}
-                  disabled={isQuestionEditLocked}
+                  disabled={hasAttempts}
                 >
                   {domains.map((d) => (
                     <option key={d.id} value={d.id}>
@@ -809,7 +809,7 @@ export default function AssessmentBuilder() {
                 className="input"
                 value={form.assessment_type}
                 onChange={(e) => setForm({ ...form, assessment_type: e.target.value })}
-                disabled={form.mode === "betting" || isQuestionEditLocked}
+                disabled={form.mode === "betting" || hasAttempts}
               >
                 <option value="mcq">Multiple Choice Questions (MCQ)</option>
                 <option value="coding">Coding Problem (Code Runner)</option>
@@ -1064,8 +1064,6 @@ export default function AssessmentBuilder() {
             />
           </Field>
 
-          {/* Locked once students have attempts: the server keeps the questions as they were. */}
-          <fieldset disabled={isQuestionEditLocked} className="min-w-0 space-y-5 disabled:opacity-60">
           {/* Dynamic Coding & MCQ Excel Configuration Sections */}
           {(form.assessment_type === "coding" || form.assessment_type === "mixed") && (
             <div className="rounded-xl border border-slate-200 bg-white p-4 space-y-3">
@@ -1506,7 +1504,6 @@ export default function AssessmentBuilder() {
               ))}
             </div>
           </div>
-          </fieldset>
         </div>
       </Modal>
 
@@ -1527,8 +1524,13 @@ export default function AssessmentBuilder() {
         }
       >
         <p className="text-sm text-slate-600">
-          Save changes to <strong>{form.title || "this assessment"}</strong>? Existing student attempts and results will be preserved.
+          Save changes to <strong>{form.title || "this assessment"}</strong>?
         </p>
+        {hasAttempts && (
+          <p className="mt-2 text-sm text-slate-600">
+            The <strong>{editingAttemptCount}</strong> attempt(s) already started keep their old questions, answers, and scores. Question changes apply only to new attempts. If the assessment is closed, use Reopen after saving to choose who can attend.
+          </p>
+        )}
       </Modal>
     </div>
   );

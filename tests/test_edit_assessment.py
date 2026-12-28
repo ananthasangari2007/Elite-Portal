@@ -135,7 +135,7 @@ def test_coordinator_edit_assessment_full_persistence_and_domain_auth(app):
         assert c2.patch(f"/api/v1/coordinator/assessments/{aid}", json={"title": "Hijacked"}).status_code == 403
 
 
-def test_edit_assessment_preserves_existing_attempts_and_blocks_unsafe_question_edits(app):
+def test_edit_assessment_preserves_existing_attempts_when_questions_are_corrected(app):
     seed_domains()
     dsa_id = domain("DSA").id
 
@@ -190,8 +190,8 @@ def test_edit_assessment_preserves_existing_attempts_and_blocks_unsafe_question_
         assert get_res.status_code == 200
         assert get_res.json()["data"]["attempt_count"] == 1
 
-        # Unsafe question replacement is blocked with 409
-        locked_res = c.patch(
+        # A question correction adds a new version instead of touching the attempted one
+        corrected_res = c.patch(
             f"/api/v1/coordinator/assessments/{aid}",
             json={
                 "questions": [
@@ -207,6 +207,11 @@ def test_edit_assessment_preserves_existing_attempts_and_blocks_unsafe_question_
                 ]
             },
         )
+        assert corrected_res.status_code == 200, corrected_res.text
+        assert [q["question_text"] for q in corrected_res.json()["data"]["questions"]] == ["Replaced Question"]
+
+        # The question type still cannot change under existing attempts
+        locked_res = c.patch(f"/api/v1/coordinator/assessments/{aid}", json={"assessment_type": "coding"})
         assert locked_res.status_code == 409
         assert locked_res.json()["error"]["code"] == "assessment_locked"
 
@@ -228,4 +233,4 @@ def test_edit_assessment_preserves_existing_attempts_and_blocks_unsafe_question_
     assert preserved_attempt is not None
     assert preserved_attempt.status == "submitted"
     assert preserved_attempt.score == 5.0
-    assert db.session.get(AssessmentQuestion, qid) is not None
+    assert db.session.get(AssessmentQuestion, qid).question_text == "Original Question"
