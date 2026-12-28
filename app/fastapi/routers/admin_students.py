@@ -726,7 +726,7 @@ def student_detail(
         reopen_auth = getattr(a, "reopen_authorization", None)
         can_reopen = bool(
             a.assessment
-            and a.assessment.status in ("published", "closed")
+            and (a.assessment.is_released or a.assessment.status == "closed")
             and a.assessment_id not in has_active_attempt
             and a.assessment_id not in unused_active_assessments
         )
@@ -925,7 +925,7 @@ def set_student_domains(
 
 
 def _student_reopen_eligibility(student_id: int, assessment: Assessment) -> tuple[bool, Optional[str]]:
-    if assessment.status not in ("published", "closed"):
+    if not assessment.is_released and assessment.status != "closed":
         return False, "Draft or archived assessments cannot be reopened."
     active = AssessmentAttempt.query.filter_by(
         student_id=student_id,
@@ -1107,7 +1107,7 @@ def student_attempt_detail(
                 "total_marks": assessment.total_marks,
                 "max_attempts": assessment.max_attempts,
                 "time_limit_minutes": assessment.time_limit_minutes,
-                "status": assessment.status,
+                "status": assessment.current_status,
             },
             "attempt": detail,
             "assessment_attempts": timeline,
@@ -1131,7 +1131,7 @@ def reopen_student_assessment(
 
     can_reopen, blocked_reason = _student_reopen_eligibility(student.id, assessment)
     if not can_reopen:
-        status_code = 400 if assessment.status not in ("published", "closed") else 409
+        status_code = 409 if assessment.is_released or assessment.status == "closed" else 400
         raise ApiError(blocked_reason or "Cannot reopen assessment.", status_code, "reopen_not_allowed")
 
     source_attempt = None

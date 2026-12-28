@@ -336,7 +336,7 @@ def assessment_public(
         "shuffle_questions": assessment.shuffle_questions,
         "show_results_after": assessment.show_results_after,
         "show_correct_answers": assessment.show_correct_answers,
-        "status": assessment.status,
+        "status": assessment.current_status,
         "scheduled_start": iso(assessment.scheduled_start),
         "scheduled_end": iso(assessment.scheduled_end),
         "instructions": assessment.instructions,

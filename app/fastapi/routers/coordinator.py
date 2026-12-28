@@ -49,6 +49,7 @@ from app.models.domain import (
 )
 from app.models.practice import PracticeQuestion
 from app.models.user import User
+from app.services.assessment_reopen import reopen_for
 from app.services.otp import STEP_SECONDS, code_for, seconds_left
 from app.services.portal import (
     apply_betting_points,
@@ -885,6 +886,16 @@ def _normalize_dynamic_config(is_dynamic: bool, raw_config: Optional[dict], ques
     }
 
 
+def _check_schedule(assessment: Assessment) -> None:
+    if assessment.scheduled_start and assessment.scheduled_end and assessment.scheduled_end <= assessment.scheduled_start:
+        raise ApiError("End date/time must be after start date/time.", 400, "invalid_schedule")
+
+
+def _refuse_silent_reopen(assessment: Assessment) -> None:
+    if assessment.status == "closed":
+        raise ApiError("This assessment is closed. Use Reopen and choose who can attend.", 409, "reopen_required")
+
+
 @router.post("/assessments")
 def create_assessment(payload: CreateAssessmentPayload, user: User = Depends(require_roles("coordinator", "admin"))):
     domain = _domain_or_404(user, payload.domain_id)
@@ -914,7 +925,7 @@ def create_assessment(payload: CreateAssessmentPayload, user: User = Depends(req
         grading_mode=(payload.grading_mode or "automatic").strip().lower(),
         is_dynamic=is_dynamic,
         dynamic_config=dynamic_config,
-        attendance_points=payload.attendance_points or 5,
+        attendance_points=5 if payload.attendance_points is None else payload.attendance_points,
         allowed_languages=payload.allowed_languages or [],
         total_marks=total_marks,
         time_limit_minutes=payload.time_limit_minutes,
@@ -929,6 +940,7 @@ def create_assessment(payload: CreateAssessmentPayload, user: User = Depends(req
         instructions=payload.instructions,
         created_by=user.id,
     )
+    _check_schedule(assessment)
     if assessment.status == "published":
         assessment.published_at = now_utc()
     if payload.require_otp is not False:
@@ -968,9 +980,9 @@ def update_assessment(assessment_id: int, data: dict = Depends(json_body), user:
             409,
             "assessment_locked",
         )
-    if (assessment.status != "draft" or has_attempts) and ("is_dynamic" in data or "dynamic_config" in data):
+    if has_attempts and ("is_dynamic" in data or "dynamic_config" in data):
         raise ApiError(
-            "Cannot modify dynamic allocation rules after an assessment has been published or attempted.",
+            "Cannot modify dynamic allocation rules after students have attempted this assessment.",
             409,
             "assessment_locked",
         )
@@ -1014,8 +1026,9 @@ def update_assessment(assessment_id: int, data: dict = Depends(json_body), user:
         assessment.scheduled_start = parse_dt(data.get("scheduled_start"), "scheduled_start")
     if "scheduled_end" in data:
         assessment.scheduled_end = parse_dt(data.get("scheduled_end"), "scheduled_end")
-    if assessment.scheduled_start and assessment.scheduled_end and assessment.scheduled_end <= assessment.scheduled_start:
-        raise ApiError("End date/time must be after start date/time.", 400, "invalid_schedule")
+    _check_schedule(assessment)
+    if data.get("status") in {"published", "scheduled"}:
+        _refuse_silent_reopen(assessment)
     if "status" in data and data["status"] in {"draft", "published", "scheduled", "closed"}:
         assessment.status = data["status"]
         if data["status"] == "published" and not assessment.published_at:
@@ -1065,6 +1078,7 @@ def update_assessment(assessment_id: int, data: dict = Depends(json_body), user:
 @router.post("/assessments/{assessment_id}/publish")
 def publish_assessment(assessment_id: int, user: User = Depends(require_roles("coordinator", "admin"))):
     assessment = _assessment_or_404(user, assessment_id)
+    _refuse_silent_reopen(assessment)
     if len(assessment.questions) == 0:
         raise ApiError("Add at least one question before publishing.", 400, "empty_assessment")
     if assessment.total_marks <= 0:
@@ -1085,6 +1099,35 @@ def close_assessment(assessment_id: int, user: User = Depends(require_roles("coo
     audit(user.id, "assessment.close", target_type="Assessment", target_id=assessment.id)
     db.session.commit()
     return ok(assessment_public(assessment))
+
+
+class ReopenPayload(BaseModel):
+    audience: Optional[str] = None
+    scheduled_end: Optional[str] = None
+
+
+@router.post("/assessments/{assessment_id}/reopen")
+def reopen_assessment(assessment_id: int, payload: ReopenPayload, user: User = Depends(require_roles("coordinator", "admin"))):
+    assessment = _assessment_or_404(user, assessment_id)
+    if assessment.status != "closed":
+        raise ApiError("Only a closed assessment can be reopened.", 409, "not_closed")
+    reopen_for(assessment, payload.audience, user.id, parse_dt(payload.scheduled_end, "scheduled_end"))
+    audit(user.id, "assessment.reopen", target_type="Assessment", target_id=assessment.id,
+          description=f"Assessment reopened for {payload.audience} students")
+    db.session.commit()
+    return ok(assessment_public(assessment))
+
+
+@router.get("/submissions/assessments")
+def submission_assessments(user: User = Depends(require_roles("coordinator", "faculty", "admin"))):
+    """Assessment names for the submissions filter."""
+    query = Assessment.query.filter(Assessment.status != "draft")
+    if user.role != "admin":
+        query = query.filter(Assessment.domain_id.in_(domain_ids_for(user) or [-1]))
+    return ok([
+        {"id": a.id, "title": a.title, "domain_id": a.domain_id}
+        for a in sorted(query, key=lambda a: a.title.lower())
+    ])
 
 
 @router.get("/submissions")
