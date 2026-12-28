@@ -60,7 +60,11 @@ from app.models.platform import (
     TaskEvidence,
 )
 from app.models.user import User
-from app.services.assessment_allocation import allocate_questions_for_attempt, get_allocated_questions
+from app.services.assessment_allocation import (
+    allocate_questions_for_attempt,
+    get_allocated_questions,
+    question_in_attempt,
+)
 from app.services.assessment_reopen import attended_before, unused_unlock_attempts
 from app.services.levels import level_state, missing_levels, previous_level
 from app.services.otp import code_for
@@ -240,7 +244,7 @@ def _attempt_payload(attempt: AssessmentAttempt, resumed: bool = False):
     deadline = _attempt_deadline(attempt)
     return {
         "attempt": attempt_public(attempt),
-        "assessment": assessment_public(attempt.assessment),
+        "assessment": assessment_public(attempt.assessment, question_count=len(questions)),
         "questions": payload_questions,
         "answers": [
             {
@@ -783,7 +787,10 @@ def assessments(
         question_counts = {
             aid: int(cnt)
             for aid, cnt in db.session.query(AssessmentQuestion.assessment_id, func.count(AssessmentQuestion.id))
-            .filter(AssessmentQuestion.assessment_id.in_(assessment_ids))
+            .filter(
+                AssessmentQuestion.assessment_id.in_(assessment_ids),
+                AssessmentQuestion.active_until.is_(None),
+            )
             .group_by(AssessmentQuestion.assessment_id)
             .all()
         }
@@ -967,7 +974,7 @@ def save_answer(attempt_id: int, payload: SaveAnswerPayload, user: User = Depend
     question = db.session.get(AssessmentQuestion, payload.question_id)
     if question is None or question.assessment_id != attempt.assessment_id:
         raise ApiError("Question does not belong to this assessment.", 400, "invalid_question")
-    if attempt.assigned_question_ids and question.id not in attempt.assigned_question_ids:
+    if not question_in_attempt(question, attempt):
         raise ApiError("Question is not assigned to this attempt.", 403, "invalid_question")
 
     option_id = payload.selected_option_id
@@ -1084,7 +1091,7 @@ def run_code_test(attempt_id: int, payload: RunCodePayload, user: User = Depends
         question = db.session.get(AssessmentQuestion, payload.question_id)
         if question is None or question.assessment_id != attempt.assessment_id:
             raise ApiError("Question not found.", 404, "not_found")
-        if attempt.assigned_question_ids and question.id not in attempt.assigned_question_ids:
+        if not question_in_attempt(question, attempt):
             raise ApiError("Question is not assigned to this attempt.", 403, "invalid_question")
         return ok(run_sample_cases(language, code, question, fall_back_to_fields=True))
     result = run_code(language, code, stdin=stdin, timeout_seconds=5.0, clip=True)
@@ -1103,7 +1110,7 @@ def submit_code(attempt_id: int, payload: SubmitCodePayload, user: User = Depend
     question = db.session.get(AssessmentQuestion, payload.question_id)
     if question is None or question.assessment_id != attempt.assessment_id:
         raise ApiError("Question does not belong to this assessment.", 400, "invalid_question")
-    if attempt.assigned_question_ids and question.id not in attempt.assigned_question_ids:
+    if not question_in_attempt(question, attempt):
         raise ApiError("Question is not assigned to this attempt.", 403, "invalid_question")
     if question.question_type != "coding":
         raise ApiError("This question does not accept code.", 400, "not_coding")

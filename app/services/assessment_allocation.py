@@ -11,13 +11,22 @@ _RNG = secrets.SystemRandom()
 
 
 def get_allocated_questions(assessment: Assessment, attempt: AssessmentAttempt) -> list:
-    """Return the ordered list of AssessmentQuestion objects assigned to this attempt."""
-    all_questions = list(assessment.questions)
+    """Return the ordered questions of this attempt, in the version it started with."""
     assigned_ids = getattr(attempt, "assigned_question_ids", None)
     if assigned_ids:
-        by_id = {q.id: q for q in all_questions}
+        by_id = {q.id: q for q in assessment.all_questions}
         return [by_id[qid] for qid in assigned_ids if qid in by_id]
-    return all_questions
+    return [q for q in assessment.all_questions if question_in_attempt(q, attempt)]
+
+
+def question_in_attempt(question, attempt: AssessmentAttempt) -> bool:
+    """Whether the question belongs to this attempt, given corrections made since it started."""
+    if attempt.assigned_question_ids:
+        return question.id in attempt.assigned_question_ids
+    started = attempt.started_at
+    return (question.active_from is None or question.active_from <= started) and (
+        question.active_until is None or question.active_until > started
+    )
 
 
 def _sample_pool(pool: list, count: int | None) -> list:
