@@ -41,7 +41,7 @@ from app.models import (
     User,
 )
 from app.services.assessment_reopen import reopen_for
-from app.services.portal import admin_dashboard, audit, domain_ids_for, notify, now_utc
+from app.services.portal import admin_dashboard, audit, domain_ids_for, notify, now_utc, purge_audit_logs
 from app.services.proctoring import list_terminated_attempts
 from app.services.student_authorization import get_student_email_authorization
 
@@ -894,3 +894,20 @@ def audit_logs(
         ],
         meta=paged["meta"],
     )
+
+
+@router.delete("/admin/audit-logs")
+def clear_audit_logs(
+    older_than_days: int = Query(0, ge=0, le=3650),
+    current_user: User = Depends(require_roles("admin")),
+):
+    """Manual clear. 0 days removes every record; the clear itself is logged afterwards."""
+    removed = purge_audit_logs(older_than_days)
+    audit(
+        current_user.id,
+        "audit.clear",
+        description=f"Cleared {removed} audit records" + (f" older than {older_than_days} days" if older_than_days else ""),
+        new_value={"removed": removed, "older_than_days": older_than_days},
+    )
+    db.session.commit()
+    return ok({"removed": removed})

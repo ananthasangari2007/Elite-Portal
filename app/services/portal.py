@@ -167,16 +167,23 @@ def points_breakdown_bulk(student_ids: list[int]) -> dict[int, dict]:
 
 
 def find_ledger_entry(
-    student_id: int, transaction_type: str, reference_type: str | None, reference_id: int | None
+    student_id: int,
+    transaction_type: str,
+    reference_type: str | None,
+    reference_id: int | None,
+    active_only: bool = False,
 ):
     if not reference_type or reference_id is None:
         return None
-    return PointLedger.query.filter_by(
+    query = PointLedger.query.filter_by(
         student_id=student_id,
         transaction_type=transaction_type,
         reference_type=reference_type,
         reference_id=reference_id,
-    ).first()
+    )
+    if active_only:
+        query = query.filter(PointLedger.is_reversed.is_(False))
+    return query.order_by(PointLedger.id.desc()).first()
 
 
 def award_points(
@@ -192,8 +199,13 @@ def award_points(
     is_override: bool = False,
     override_reason: str | None = None,
 ) -> PointLedger:
-    """Award points exactly once for a given (type, reference) tuple."""
-    existing = find_ledger_entry(student_id, transaction_type, reference_type, reference_id)
+    """Award points once per (type, reference) while an active entry exists.
+
+    A reversed entry no longer counts, so a re-grade can award fresh points after
+    reversing the old ones. Before this, the reversed row was returned instead and
+    the student silently lost the points.
+    """
+    existing = find_ledger_entry(student_id, transaction_type, reference_type, reference_id, active_only=True)
     if existing is not None:
         return existing
 
@@ -214,7 +226,7 @@ def award_points(
         db.session.flush()
     except IntegrityError:
         db.session.rollback()
-        existing = find_ledger_entry(student_id, transaction_type, reference_type, reference_id)
+        existing = find_ledger_entry(student_id, transaction_type, reference_type, reference_id, active_only=True)
         if existing is not None:
             return existing
         raise
@@ -320,6 +332,7 @@ def award_assessment_points_once(
         transaction_type="assessment",
         reference_type="AssessmentAttempt",
         reference_id=attempt.id,
+        active_only=True,
     )
     if existing_same is not None:
         attempt.attendance_points = int(attendance_points or 0)
@@ -371,6 +384,83 @@ def award_assessment_points_once(
         created_by=created_by or attempt.student_id,
     )
     return True
+
+
+def sync_assessment_points(attempt: AssessmentAttempt, created_by: int | None = None) -> bool:
+    """Make the ledger match a graded non-betting attempt (score plus attendance).
+
+    Manual grading and re-grading both call this, so the leaderboard follows the
+    current score. An outdated entry is reversed and replaced; nothing is deleted.
+    Returns True when the ledger changed.
+    """
+    if attempt.assessment.assessment_type == "betting" or attempt.terminated_reason:
+        return False
+    if attempt.status != "graded" or attempt.score is None:
+        return False
+
+    attendance_pts = int(getattr(attempt.assessment, "attendance_points", 0) or 0)
+    expected = max(int(attempt.score or 0) + attendance_pts, 0)
+    active = find_ledger_entry(
+        attempt.student_id, "assessment", "AssessmentAttempt", attempt.id, active_only=True
+    )
+    if active is not None and int(active.points) == expected:
+        attempt.attendance_points = attendance_pts
+        attempt.total_points_awarded = expected
+        return False
+    if active is not None:
+        reverse_points(active, created_by or attempt.student_id)
+    if expected <= 0:
+        attempt.attendance_points = attendance_pts
+        attempt.total_points_awarded = 0
+        return active is not None
+    awarded = award_assessment_points_once(
+        attempt,
+        points=expected,
+        attendance_points=attendance_pts,
+        description=f"Assessment score: {attempt.assessment.title}",
+        created_by=created_by or attempt.assessment.created_by or attempt.student_id,
+    )
+    return awarded or active is not None
+
+
+def backfill_assessment_points(apply: bool = False) -> dict:
+    """Repair ledger rows for graded attempts. Dry-run unless apply=True.
+
+    Idempotent: a second run finds nothing to change. Uses reversal plus new
+    rows only; no ledger row is deleted. Betting attempts are touched only when
+    they have a reversed entry and no active one (the signature of the old
+    reverse-then-skip bug).
+    """
+    stats = {"checked": 0, "changed": 0, "students": set()}
+    attempts = AssessmentAttempt.query.filter(AssessmentAttempt.status == "graded").all()
+    for attempt in attempts:
+        if attempt.terminated_reason or attempt.score is None:
+            continue
+        stats["checked"] += 1
+        if attempt.assessment.assessment_type == "betting":
+            ttype = "betting_assessment"
+            active = find_ledger_entry(attempt.student_id, ttype, "AssessmentAttempt", attempt.id, active_only=True)
+            anyrow = find_ledger_entry(attempt.student_id, ttype, "AssessmentAttempt", attempt.id)
+            if active is None and anyrow is not None:
+                stats["changed"] += 1
+                stats["students"].add(attempt.student_id)
+                if apply:
+                    apply_betting_points(attempt, attempt.student_id)
+            continue
+        expected = max(int(attempt.score or 0) + int(getattr(attempt.assessment, "attendance_points", 0) or 0), 0)
+        active = find_ledger_entry(attempt.student_id, "assessment", "AssessmentAttempt", attempt.id, active_only=True)
+        if (active.points if active else 0) == expected:
+            continue
+        stats["changed"] += 1
+        stats["students"].add(attempt.student_id)
+        if apply:
+            sync_assessment_points(attempt)
+    if apply:
+        db.session.commit()
+    else:
+        db.session.rollback()
+    stats["students"] = len(stats["students"])
+    return stats
 
 
 # ── Domain access ─────────────────────────────────────────────────────────
@@ -735,6 +825,21 @@ def audit(
     return row
 
 
+AUDIT_RETENTION_DAYS = 7
+
+
+def purge_audit_logs(older_than_days: int = AUDIT_RETENTION_DAYS) -> int:
+    """Delete audit rows older than N days (0 = all). Touches audit_log only; returns rows removed."""
+    from app.models import AuditLog
+
+    query = AuditLog.query
+    if older_than_days > 0:
+        query = query.filter(AuditLog.created_at < datetime.utcnow() - timedelta(days=older_than_days))
+    removed = query.delete(synchronize_session=False)
+    db.session.commit()
+    return removed
+
+
 def active_announcements(user: User):
     now = now_utc()
     query = Announcement.query.filter(
@@ -800,7 +905,8 @@ def _compute_leaderboard(
     if department:
         query = query.filter(func.lower(User.department) == department.strip().lower())
 
-    if scope != "overall" and scope != "monthly":
+    # "department" is a filter on top of overall points, not a domain code.
+    if scope not in ("overall", "monthly", "department"):
         if domain_id:
             query = query.filter(PointLedger.domain_id == domain_id)
         else:

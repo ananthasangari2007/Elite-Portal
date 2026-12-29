@@ -126,10 +126,13 @@ export default function Leaderboard() {
               >
                 <option value="CSE">CSE</option>
                 <option value="IT">IT</option>
-                <option value="AIDS">AIDS</option>
+                <option value="AI&DS">AI&DS</option>
                 <option value="ECE">ECE</option>
                 <option value="EEE">EEE</option>
                 <option value="MECH">MECH</option>
+                <option value="CIVIL">CIVIL</option>
+                <option value="CSBS">CSBS</option>
+                <option value="Other">Other</option>
               </select>
             </div>
           )}

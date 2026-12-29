@@ -1,6 +1,8 @@
 import { Fragment, useState } from "react";
 import { ChevronDown, ChevronRight, ScrollText, Search } from "lucide-react";
 import { useApi } from "../../lib/hooks";
+import { api } from "../../lib/api";
+import { useToast } from "../../components/ui/Toast";
 import { formatDateTime, humanize } from "../../lib/format";
 import { Badge, Card, EmptyState, ErrorState, Field, PageHeader, Pagination, PageLoader } from "../../components/ui";
 
@@ -16,6 +18,24 @@ export default function AdminAudit() {
 
   const { data, meta, loading, error, reload } = useApi<any[]>("/admin/audit-logs", params);
 
+  const { push } = useToast();
+  const [clearing, setClearing] = useState(false);
+
+  async function clearAll() {
+    if (!window.confirm("Permanently delete ALL audit records? This cannot be undone. Records older than 7 days are already removed automatically.")) return;
+    setClearing(true);
+    try {
+      const res = await api.delete<{ removed: number }>("/admin/audit-logs");
+      push(`Cleared ${res.removed ?? 0} audit records.`, "success");
+      setPage(1);
+      reload();
+    } catch (e: any) {
+      push(e?.message || "Could not clear audit logs.", "error");
+    } finally {
+      setClearing(false);
+    }
+  }
+
   function reset(next: () => void) {
     setPage(1);
     next();
@@ -23,7 +43,9 @@ export default function AdminAudit() {
 
   return (
     <div>
-      <PageHeader title="Audit Log" subtitle="A complete trail of administrative actions across the platform." />
+      <PageHeader title="Audit Log" subtitle="Administrative actions. Records older than 7 days are cleared automatically."
+        actions={<button className="btn btn-danger" disabled={clearing} onClick={clearAll}>{clearing ? "Clearing..." : "Clear audit logs"}</button>}
+      />
 
       <Card className="mb-4">
         <div className="grid gap-3 sm:grid-cols-2">

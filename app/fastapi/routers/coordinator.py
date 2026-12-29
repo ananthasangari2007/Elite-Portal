@@ -55,7 +55,7 @@ from app.services.otp import STEP_SECONDS, code_for, seconds_left
 from app.services.portal import (
     apply_betting_points,
     audit,
-    award_assessment_points_once,
+    sync_assessment_points,
     award_points,
     can_manage_domain,
     coordinator_dashboard,
@@ -1330,17 +1330,7 @@ def grade_submission(attempt_id: int, payload: GradeSubmissionPayload, user: Use
     attempt.graded_by = user.id
     _record_grading(attempt, user.id, "graded" if previous_score is None else "updated", previous_score, attempt.feedback)
 
-    if attempt.assessment.assessment_type != "betting":
-        attendance_pts = getattr(attempt.assessment, "attendance_points", 0) or 0
-        total_pts = (attempt.score or 0) + attendance_pts
-        if attempt.score and attempt.score > 0:
-            award_assessment_points_once(
-                attempt,
-                points=total_pts,
-                attendance_points=attendance_pts,
-                description=f"Assessment score: {attempt.assessment.title}",
-                created_by=user.id,
-            )
+    sync_assessment_points(attempt, created_by=user.id)
     notify(
         attempt.student_id,
         "Assessment graded",

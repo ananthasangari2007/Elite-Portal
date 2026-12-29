@@ -9,6 +9,7 @@ import os
 import re
 import secrets
 import time
+import asyncio
 from contextlib import asynccontextmanager
 from pathlib import Path
 
@@ -99,6 +100,22 @@ def _database_ok() -> bool:
         remove_session()
 
 
+async def _audit_purge_loop():
+    """Drop audit rows older than a week, at startup and then every 6 hours."""
+    from app.services.portal import purge_audit_logs
+
+    while True:
+        try:
+            removed = await run_in_threadpool(purge_audit_logs)
+            if removed:
+                logger.info("Purged %d audit records older than 7 days", removed)
+        except Exception:
+            logger.warning("Audit log purge failed", exc_info=True)
+        finally:
+            await run_in_threadpool(remove_session)
+        await asyncio.sleep(6 * 3600)
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     logger.info("Starting Elite Portal API (production=%s)", Config.is_production)
@@ -119,7 +136,9 @@ async def lifespan(app: FastAPI):
         logger.warning("Sprint status check on startup failed", exc_info=True)
     finally:
         await run_in_threadpool(remove_session)
+    purge_task = asyncio.create_task(_audit_purge_loop())
     yield
+    purge_task.cancel()
     logger.info("Shutting down Elite Portal API")
     await run_in_threadpool(remove_session)
     db.engine.dispose()
