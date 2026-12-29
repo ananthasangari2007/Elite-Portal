@@ -30,6 +30,7 @@ from app.models.domain import Domain
 from app.models.platform import Appeal, GradingHistory, PointAdjustmentRequest, StudentRequest, TaskEvidence
 from app.models.user import User
 from app.services.portal import (
+    apply_betting_points,
     audit,
     award_points,
     domain_ids_for,

@@ -10,6 +10,7 @@ Usage:
     python -m app.cli create-coordinator EMAIL DOMAIN_CODE [--password P] [--name N]
     python -m app.cli create-faculty EMAIL DOMAIN_CODE [--password P] [--name N]
     python -m app.cli reset-admin-password EMAIL [--password P]
+    python -m app.cli sync-assessment-points [--apply]   # repair leaderboard points (dry-run by default)
 
 Passwords: when --password is omitted you are prompted (never a hardcoded default).
 """
@@ -85,6 +86,8 @@ def main(argv=None):
     reset = sub.add_parser("reset-admin-password")
     reset.add_argument("email")
     reset.add_argument("--password")
+    sync = sub.add_parser("sync-assessment-points")
+    sync.add_argument("--apply", action="store_true")
     args = parser.parse_args(argv)
 
     if args.cmd in {"db-upgrade", "db-downgrade", "db-current"}:
@@ -119,6 +122,12 @@ def main(argv=None):
         user.set_password(_password(args.password))
         db.session.commit()
         print(f"Password reset for admin {args.email}.")
+    elif args.cmd == "sync-assessment-points":
+        from app.services.portal import backfill_assessment_points
+
+        stats = backfill_assessment_points(apply=args.apply)
+        mode = "Applied" if args.apply else "Dry run (use --apply to write)"
+        print(f"{mode}: {stats['checked']} attempts checked, {stats['changed']} need repair, {stats['students']} students affected.")
     db.session.remove()
 
 
