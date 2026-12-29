@@ -5,6 +5,7 @@ import glob
 import os
 import re
 import shutil
+import threading
 import signal
 import subprocess
 import sys
@@ -17,6 +18,9 @@ try:
     import resource
 except ImportError:
     resource = None
+
+
+_RUN_SLOTS = threading.BoundedSemaphore(int(os.getenv("CODE_RUN_CONCURRENCY", "3")))
 
 
 def _find_binary(name: str, fallback_patterns: list[str] = None) -> str:
@@ -337,6 +341,9 @@ def _compile_source(cmd: list[str], *, compile_timeout: float, cwd: str) -> dict
         comp = subprocess.run(cmd, capture_output=True, text=True, timeout=compile_timeout, cwd=cwd)
     except subprocess.TimeoutExpired:
         return {"status": "compile_error", "stdout": "", "stderr": "Compilation timed out.", "execution_time_ms": 0, "exit_code": -1}
+    except FileNotFoundError:
+        # toolchain missing on this host (e.g. no JDK): report it instead of a 500
+        return {"status": "runtime_unavailable", "stdout": "", "stderr": f"'{Path(cmd[0]).name}' is not installed on this evaluation worker.", "execution_time_ms": 0, "exit_code": -1}
     if comp.returncode != 0:
         return {"status": "compile_error", "stdout": "", "stderr": comp.stderr, "execution_time_ms": 0, "exit_code": comp.returncode}
     return None
@@ -434,7 +441,9 @@ def run_code(
     compile_timeout: float = 12.0,
     clip: bool = False,
 ) -> dict:
-    res = _run_unclipped(language, code, stdin, timeout_seconds, compile_timeout)
+    # cap parallel runs so a class of students cannot exhaust instance memory
+    with _RUN_SLOTS:
+        res = _run_unclipped(language, code, stdin, timeout_seconds, compile_timeout)
     if clip:
         res["stdout"] = _clip(res.get("stdout") or "")
         res["stderr"] = _clip(res.get("stderr") or "")

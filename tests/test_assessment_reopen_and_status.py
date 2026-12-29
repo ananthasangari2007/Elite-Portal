@@ -134,3 +134,18 @@ def test_submission_assessment_names_are_scoped_to_the_reviewer(exam):
     db.session.commit()
     rows = as_user("fac", "faculty").get(f"{BASE}/submissions/assessments").json()["data"]
     assert [r["title"] for r in rows] == ["Closed Exam"]
+
+
+def test_submissions_sort_by_assessment_name(exam):
+    old = now_utc() - timedelta(hours=5)
+    alpha = Assessment(domain_id=domain("DSA").id, title="Alpha Exam", assessment_type="mcq",
+                       status="closed", created_by=exam["coord"])
+    db.session.add(alpha)
+    db.session.flush()
+    db.session.add(AssessmentAttempt(assessment_id=alpha.id, student_id=exam["fresh"], status="graded",
+                                     score=1, total_marks=2, started_at=old, submitted_at=old))
+    db.session.commit()
+    client = as_user("fac", "faculty")
+    titles = lambda q: [r["assessment"] for r in client.get(f"{BASE}/submissions{q}").json()["data"]]
+    assert titles("")[0] != "Alpha Exam"
+    assert titles("?sort=assessment_name")[0] == "Alpha Exam"

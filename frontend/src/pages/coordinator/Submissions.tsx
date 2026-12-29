@@ -13,13 +13,15 @@ export default function CoordinatorSubmissions() {
   const [assessmentId, setAssessmentId] = useState(searchParams.get("assessment_id") || "");
   const [search, setSearch] = useState("");
   const [page, setPage] = useState(1);
+  const [sort, setSort] = useState("");
   const params = useMemo(() => ({
     status: status || undefined,
     domain_id: domainId || undefined,
     assessment_id: assessmentId || undefined,
     student: search || undefined,
+    sort: sort || undefined,
     page,
-  }), [status, domainId, assessmentId, search, page]);
+  }), [status, domainId, assessmentId, search, sort, page]);
 
   const { data, meta, loading } = useApi<any[]>("/coordinator/submissions", params);
   const { data: domains } = useApi<any[]>("/coordinator/domains");
@@ -52,6 +54,12 @@ export default function CoordinatorSubmissions() {
               {assessments?.filter((a) => !domainId || String(a.domain_id) === domainId).map((a) => (
                 <option key={a.id} value={a.id}>{a.title}</option>
               ))}
+            </select>
+          </Field>
+          <Field label="Sort by">
+            <select className="input" value={sort} onChange={(e) => { setPage(1); setSort(e.target.value); }}>
+              <option value="">Newest first</option>
+              <option value="assessment_name">Assessment name</option>
             </select>
           </Field>
           <Field label="Student">
