@@ -1,8 +1,6 @@
 services:
   - type: web
     name: elite-dashboard
-    env: python
-    buildCommand: pip install -r requirements.txt
+    env: docker
     preDeployCommand: python -m app.cli db-upgrade
-    startCommand: uvicorn main:app --host 0.0.0.0 --port $PORT --proxy-headers --forwarded-allow-ips "*"
     healthCheckPath: /ready

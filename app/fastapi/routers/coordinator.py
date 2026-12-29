@@ -1197,6 +1197,7 @@ def submissions(
     date: Optional[str] = Query(None),
     page: int = Query(1),
     per_page: int = Query(20),
+    sort: Optional[str] = Query(None),
     user: User = Depends(require_roles("coordinator", "faculty", "admin")),
 ):
     domain_ids = domain_ids_for(user) if user.role != "admin" else None
@@ -1230,7 +1231,10 @@ def submissions(
         except ValueError:
             raise ApiError("Invalid date filter.", 400, "invalid_date")
 
-    query = query.order_by(AssessmentAttempt.submitted_at.desc())
+    if sort == "assessment_name":
+        query = query.order_by(func.lower(Assessment.title), AssessmentAttempt.submitted_at.desc())
+    else:
+        query = query.order_by(AssessmentAttempt.submitted_at.desc())
     paged = paginate(query, page=page, per_page=per_page)
     return ok([attempt_public(a) for a in paged["items"]], meta=paged["meta"])
 
