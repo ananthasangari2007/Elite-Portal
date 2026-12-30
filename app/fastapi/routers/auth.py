@@ -19,6 +19,8 @@ from app.fastapi.auth import (
     get_current_user,
     get_current_user_optional,
     issue_anon_csrf,
+    password_fingerprint,
+    revoke_user_sessions,
     set_session_cookie,
 )
 from app.fastapi.utils import json_body, ok, user_public
@@ -80,6 +82,66 @@ class LoginPayload(BaseModel):
     email: Optional[str] = None
     password: Optional[str] = None
     remember: Optional[bool] = False
+
+
+import threading
+import time as _time
+from collections import defaultdict, deque
+from app.security import check_password_hash as _dummy_pw_check, generate_password_hash as _gen_pw_hash
+
+_DUMMY_PW_HASH = _gen_pw_hash("dummy-timing-guard-password")
+_acct_lock = threading.Lock()
+_acct_failures: dict[str, deque] = defaultdict(deque)
+_ACCOUNT_FAIL_LIMIT = 10
+_ACCOUNT_FAIL_WINDOW = 900
+
+
+def _check_account_lockout(email: str) -> None:
+    if os.getenv("RATELIMIT_ENABLED", "true").lower() in {"0", "false", "no"}:
+        return
+    now = _time.monotonic()
+    with _acct_lock:
+        q = _acct_failures[email]
+        while q and now - q[0] > _ACCOUNT_FAIL_WINDOW:
+            q.popleft()
+        if len(q) >= _ACCOUNT_FAIL_LIMIT:
+            raise ApiError("Too many failed login attempts for this account. Try again later.", 429, "account_locked")
+
+
+def _record_account_failure(email: str) -> None:
+    if os.getenv("RATELIMIT_ENABLED", "true").lower() in {"0", "false", "no"}:
+        return
+    now = _time.monotonic()
+    with _acct_lock:
+        if len(_acct_failures) > 50_000:
+            _acct_failures.clear()
+        _acct_failures[email].append(now)
+
+
+def _clear_account_failures(email: str) -> None:
+    with _acct_lock:
+        _acct_failures.pop(email, None)
+
+
+def _validate_avatar_url(value: Optional[str]) -> None:
+    if not value:
+        return
+    if len(value) > 2048:
+        raise ApiError("Avatar URL is too long.", 400, "invalid_avatar_url")
+    if not (value.startswith("/api/v1/files/") or value.startswith("https://")):
+        raise ApiError("Avatar URL must use HTTPS or an uploaded portal file.", 400, "invalid_avatar_url")
+
+
+def _has_image_magic(head: bytes) -> bool:
+    if head.startswith(b"\x89PNG\r\n\x1a\n"):
+        return True
+    if head.startswith(b"\xff\xd8\xff"):
+        return True
+    if head.startswith((b"GIF87a", b"GIF89a")):
+        return True
+    if len(head) >= 12 and head[:4] == b"RIFF" and head[8:12] == b"WEBP":
+        return True
+    return False
 
 
 MAX_PROFILE_URL_LENGTH = 500
@@ -232,7 +294,9 @@ def _issue_login_response(user: User, remember: bool = False, redirect_override:
     }
     redirect_path = redirect_override or default_redirects[user.role]
 
-    session_token = create_session_token(user.id, csrf_val, remember=remember)
+    session_token = create_session_token(
+        user.id, csrf_val, remember=remember, pw_fingerprint=password_fingerprint(user)
+    )
     res = ok(
         {
             "user": user_public(user),
@@ -258,15 +322,24 @@ def login(payload: LoginPayload, request: Request, response: Response):
     if not email or not password:
         raise ApiError("Email and password are required.", 400, "missing_credentials")
 
+    _check_account_lockout(email)
+
     try:
         user = User.query.filter(func.lower(User.email) == email).first()
     except Exception:
         db.session.rollback()
         user = User.query.filter(func.lower(User.email) == email).first()
 
-    if user is None or not user.check_password(password):
+    if user is None:
+        _dummy_pw_check(_DUMMY_PW_HASH, password)
+        _record_account_failure(email)
         security_event("login_failed", request, portal=portal, email_ref=email_ref(email))
         raise ApiError("Incorrect email or password. Please try again.", 401, "invalid_credentials")
+    if not user.check_password(password):
+        _record_account_failure(email)
+        security_event("login_failed", request, portal=portal, email_ref=email_ref(email))
+        raise ApiError("Incorrect email or password. Please try again.", 401, "invalid_credentials")
+    _clear_account_failures(email)
 
     expected = PORTAL_ROLES[portal]
     allowed_roles = expected if isinstance(expected, tuple) else (expected,)
@@ -547,6 +620,7 @@ def complete_profile(payload: CompleteProfilePayload, request: Request):
 def logout(request: Request):
     user = get_current_user_optional(request)
     if user:
+        revoke_user_sessions(user.id)
         audit(user.id, "auth.logout", target_type="User", target_id=user.id)
         db.session.commit()
 
@@ -562,10 +636,15 @@ def upload_avatar(request: Request, file: UploadFile = File(...)):
     # (same behaviour as the original endpoint, which did not require a session).
     filename = file.filename or "avatar.png"
 
-    # Validate extension
+    # Validate extension and magic bytes
     ext = filename.rsplit(".", 1)[-1].lower() if "." in filename else ""
     if ext not in {"png", "jpg", "jpeg", "webp", "gif"}:
         raise ApiError("Profile picture must be an image (PNG, JPG, WEBP).", 400, "invalid_image_type")
+
+    head = file.file.read(16)
+    file.file.seek(0)
+    if not _has_image_magic(head):
+        raise ApiError("Uploaded file is not a valid PNG, JPG, WEBP, or GIF image.", 400, "invalid_image_content")
 
     try:
         validate_upload(file, max_bytes=AVATAR_MAX_BYTES, allowed={"png", "jpg", "jpeg", "webp", "gif"})
@@ -633,6 +712,7 @@ def register(payload: RegisterPayload):
     leetcode_url = (payload.leetcode_url or "").strip()
     avatar_url = (payload.avatar_url or "").strip()
     _validate_profile_urls(linkedin_url, github_url, leetcode_url)
+    _validate_avatar_url(avatar_url)
 
     if len(name) < 2:
         raise ApiError("Please enter your full name.", 400, "invalid_name")
@@ -722,7 +802,11 @@ def forgot_password(payload: ForgotPasswordPayload, request: Request):
             "Email delivery is not configured on this server. "
             "The reset link has been written to the server log."
         )
-        if not getattr(Config, "is_production", False):
+        if (
+            not getattr(Config, "is_production", False)
+            and os.getenv("ENABLE_DEV_RESET_TOKEN", "").lower() in {"1", "true"}
+            and (request.client.host if request.client else "") in {"127.0.0.1", "::1", "localhost"}
+        ):
             response["dev_reset_token"] = token.token
             response["dev_reset_path"] = reset_path
 
@@ -745,6 +829,7 @@ def reset_password(payload: ResetPasswordPayload, request: Request):
     record.user.set_password(password)
     record.user.clear_reset_token()
     record.used = True
+    revoke_user_sessions(record.user_id)
     db.session.commit()
     security_event("password_reset_completed", request, user_id=record.user_id)
     return ok({"message": "Password reset successfully. You can now sign in."})
@@ -761,6 +846,7 @@ def change_password(payload: ChangePasswordPayload, user: User = Depends(get_cur
         raise ApiError("New password must be at least 8 characters.", 400, "weak_password")
 
     user.set_password(new_password)
+    revoke_user_sessions(user.id)
     audit(user.id, "auth.password_change", target_type="User", target_id=user.id)
     db.session.commit()
     return ok({"message": "Password updated."})
@@ -806,6 +892,7 @@ def update_profile(data: dict = Depends(json_body), user: User = Depends(get_cur
         raise ApiError("Name cannot be empty.", 400, "invalid_name")
 
     _validate_profile_urls(user.linkedin_url, user.github_url, user.leetcode_url)
+    _validate_avatar_url(user.avatar_url)
 
     user.profile_completed = True
     db.session.commit()

@@ -63,8 +63,6 @@ _UUID_PREFIX_RE = re.compile(r"^[0-9a-f]{32}_(.+)$")
 def _can_read_key(user: Optional[User], key: str) -> bool:
     if key.startswith("avatars/"):
         return True
-    if key.startswith("evidence/") and User.query.filter_by(avatar_url=f"/api/v1/files/{key}").first() is not None:
-        return True
     if not user:
         return False
     if user.role == "admin":
@@ -77,7 +75,15 @@ def _can_read_key(user: Optional[User], key: str) -> bool:
             from app.services.portal import scoped_student_ids
             scoped = scoped_student_ids(user)
             return scoped is None or row.student_id in scoped
-        return True
+        if key.startswith("materials/"):
+            mat = LearningMaterial.query.filter_by(file_key=key).first()
+            if mat is not None and mat.learning_day is not None:
+                from app.services.portal import domain_ids_for
+                return mat.learning_day.domain_id in domain_ids_for(user)
+            from app.models.platform import StoredFile
+            sf = StoredFile.query.filter_by(file_key=key).first()
+            return True if sf is None else sf.uploaded_by == user.id
+        return False
     if key.startswith("materials/"):
         mat = LearningMaterial.query.filter_by(file_key=key).first()
         if mat is None or mat.status != "published" or mat.learning_day is None:

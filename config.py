@@ -40,6 +40,9 @@ class Config:
     else:
         SQLALCHEMY_DATABASE_URI = f"sqlite:///{BASE_DIR / 'instance' / 'elite_portal.sqlite3'}"
 
+    if SECRET_KEY == "dev-secret-change-me" and not SQLALCHEMY_DATABASE_URI.startswith("sqlite"):
+        raise RuntimeError("SECRET_KEY must be set to a strong value when using a non-SQLite database")
+
     SQLALCHEMY_TRACK_MODIFICATIONS = False
     SQLALCHEMY_ENGINE_OPTIONS = (
         {}

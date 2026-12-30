@@ -19,6 +19,7 @@ WARNING_EVENTS = {
     "camera_off": "turned the camera off",
 }
 MAX_WARNINGS = 3
+MAX_INTEGRITY_FLAGS = 200
 
 
 def warnings_left(attempt: AssessmentAttempt) -> int:
@@ -39,11 +40,27 @@ def _terminate(attempt: AssessmentAttempt, event: str, text: str) -> str:
     return attempt.terminated_reason
 
 
-def record_integrity_event(attempt: AssessmentAttempt, event: str) -> dict:
+def record_integrity_event(attempt: AssessmentAttempt, event: str, event_id: str | None = None) -> dict:
     """Store ``event`` on the attempt and return what the browser must do next."""
     flags = list(attempt.integrity_flags or [])
-    flags.append({"event": event, "at": iso(now_utc())})
-    attempt.integrity_flags = flags
+    if event_id and any(isinstance(f, dict) and f.get("event_id") == event_id for f in flags):
+        used = sum(1 for f in flags if f.get("event") in WARNING_EVENTS)
+        return {
+            "action": "terminated" if attempt.status != "in_progress" and attempt.terminated_reason else ("warn" if event in WARNING_EVENTS else "ok"),
+            "warnings_used": min(used, MAX_WARNINGS),
+            "warnings_left": max(MAX_WARNINGS - used, 0),
+            "reason": attempt.terminated_reason,
+            "already_ended": attempt.status != "in_progress",
+            "deduplicated": True,
+        }
+
+    is_severity_event = event in FATAL_EVENTS or event in WARNING_EVENTS
+    if len(flags) < MAX_INTEGRITY_FLAGS or is_severity_event:
+        entry = {"event": event, "at": iso(now_utc())}
+        if event_id:
+            entry["event_id"] = event_id
+        flags.append(entry)
+        attempt.integrity_flags = flags
     # Derived from the stored flags so a reload or a second tab cannot reset it.
     used = sum(1 for f in flags if f.get("event") in WARNING_EVENTS)
     result = {

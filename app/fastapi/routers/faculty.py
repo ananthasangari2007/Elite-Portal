@@ -656,6 +656,13 @@ def analytics(user: User = Depends(require_roles("faculty", "coordinator", "admi
     return coord_analytics(user)
 
 
+def _assert_assessment_in_domain(user: User, assessment: Assessment) -> None:
+    if user.role == "admin":
+        return
+    if assessment.domain_id not in set(domain_ids_for(user)):
+        raise ApiError("You do not have access to this assessment's domain.", 403, "forbidden")
+
+
 @router.get("/assessments")
 def list_faculty_assessments(user: User = Depends(require_roles("faculty", "coordinator", "admin"))):
     ids = domain_ids_for(user) if user.role != "admin" else None
@@ -668,7 +675,13 @@ def list_faculty_assessments(user: User = Depends(require_roles("faculty", "coor
 
 @router.get("/authorizations")
 def list_authorizations(user: User = Depends(require_roles("faculty", "coordinator", "admin"))):
-    auths = AssessmentAuthorization.query.order_by(AssessmentAuthorization.created_at.desc()).all()
+    query = AssessmentAuthorization.query
+    if user.role != "admin":
+        ids = domain_ids_for(user)
+        query = query.join(Assessment, AssessmentAuthorization.assessment_id == Assessment.id).filter(
+            Assessment.domain_id.in_(ids or [-1])
+        )
+    auths = query.order_by(AssessmentAuthorization.created_at.desc()).all()
     return ok([authorization_public(a) for a in auths])
 
 
@@ -693,6 +706,7 @@ def authorize_student(
     assessment = db.session.get(Assessment, assessment_id)
     if assessment is None:
         raise ApiError("Assessment not found.", 404, "not_found")
+    _assert_assessment_in_domain(user, assessment)
     student = db.session.get(User, payload.student_id)
     if student is None or student.role != "student":
         raise ApiError("Student not found.", 404, "student_not_found")
@@ -740,6 +754,7 @@ def open_proctor(
     assessment = db.session.get(Assessment, assessment_id)
     if assessment is None:
         raise ApiError("Assessment not found.", 404, "not_found")
+    _assert_assessment_in_domain(user, assessment)
     reason = (payload.reason or "Proctored in-person session opened").strip()
     valid_until = (now_utc() + timedelta(minutes=payload.valid_minutes)) if payload.valid_minutes else None
 
@@ -775,6 +790,10 @@ def revoke_authorization(auth_id: int, user: User = Depends(require_roles("facul
     auth = db.session.get(AssessmentAuthorization, auth_id)
     if auth is None:
         raise ApiError("Authorization record not found.", 404, "not_found")
+    assessment = db.session.get(Assessment, auth.assessment_id)
+    if assessment is None:
+        raise ApiError("Assessment not found.", 404, "not_found")
+    _assert_assessment_in_domain(user, assessment)
     auth.is_active = False
     audit(
         user.id,

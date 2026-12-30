@@ -264,14 +264,36 @@ def check_web_page(html: str, checks: str) -> dict:
     return {"status": "success", "stdout": "All checks passed", "stderr": "", "execution_time_ms": 1, "exit_code": 0}
 
 
-def _limit_memory(limit_mb: int):
+def _sanitized_env(cwd: str) -> dict[str, str]:
+    """Minimal environment for student subprocesses; strips DB, signing and storage secrets."""
+    env = {
+        "PATH": os.environ.get("PATH", "/usr/local/bin:/usr/bin:/bin"),
+        "HOME": cwd,
+        "TMPDIR": cwd,
+        "TEMP": cwd,
+        "TMP": cwd,
+        "LANG": "C.UTF-8",
+        "LC_ALL": "C.UTF-8",
+    }
+    if os.name == "nt":
+        for win_key in ("SYSTEMROOT", "WINDIR", "COMSPEC", "PATHEXT"):
+            if os.environ.get(win_key):
+                env[win_key] = os.environ[win_key]
+    return env
+
+
+def _sandbox_limits(memory_limit_mb: int | None, cpu_seconds: int = 10, fsize_mb: int = 20):
     if resource is None or os.name != "posix":
         return None
-    limit_bytes = limit_mb * 1024 * 1024
+    limit_bytes = memory_limit_mb * 1024 * 1024 if memory_limit_mb else None
+    fsize_bytes = fsize_mb * 1024 * 1024
 
     def _apply():
-        # Guard against memory-hog submissions on shared hosts.
-        resource.setrlimit(resource.RLIMIT_AS, (limit_bytes, limit_bytes))
+        # Guard against memory, CPU, and disk-fill submissions on shared hosts.
+        if limit_bytes is not None:
+            resource.setrlimit(resource.RLIMIT_AS, (limit_bytes, limit_bytes))
+        resource.setrlimit(resource.RLIMIT_CPU, (cpu_seconds, cpu_seconds))
+        resource.setrlimit(resource.RLIMIT_FSIZE, (fsize_bytes, fsize_bytes))
 
     return _apply
 
@@ -291,11 +313,13 @@ def _exec_process(
         "stderr": subprocess.PIPE,
         "text": True,
         "cwd": cwd,
+        "env": _sanitized_env(cwd),
     }
     if os.name == "posix":
         popen_kwargs["start_new_session"] = True
-        if memory_limit_mb:
-            popen_kwargs["preexec_fn"] = _limit_memory(memory_limit_mb)
+        limits_fn = _sandbox_limits(memory_limit_mb, cpu_seconds=max(5, int(timeout_seconds) + 2))
+        if limits_fn is not None:
+            popen_kwargs["preexec_fn"] = limits_fn
     try:
         proc = subprocess.Popen(cmd, **popen_kwargs)
     except Exception as e:
@@ -338,7 +362,7 @@ def _exec_process(
 
 def _compile_source(cmd: list[str], *, compile_timeout: float, cwd: str) -> dict | None:
     try:
-        comp = subprocess.run(cmd, capture_output=True, text=True, timeout=compile_timeout, cwd=cwd)
+        comp = subprocess.run(cmd, capture_output=True, text=True, timeout=compile_timeout, cwd=cwd, env=_sanitized_env(cwd))
     except subprocess.TimeoutExpired:
         return {"status": "compile_error", "stdout": "", "stderr": "Compilation timed out.", "execution_time_ms": 0, "exit_code": -1}
     except FileNotFoundError:
@@ -387,10 +411,13 @@ def _run_unclipped(language: str, code: str, stdin: str, timeout_seconds: float,
             for line in code.splitlines():
                 if "public class" in line:
                     parts = line.split("public class")[1].split("{")[0].strip().split()
-                    if parts:
+                    if parts and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", parts[0]):
                         class_name = parts[0]
                         break
-            src_path = tmp_dir / f"{class_name}.java"
+            src_path = (tmp_dir / f"{class_name}.java").resolve()
+            if src_path.parent != tmp_dir.resolve():
+                src_path = tmp_dir / "Solution.java"
+                class_name = "Solution"
             src_path.write_text(code, encoding="utf-8")
             err = _compile_source([tools["javac"], str(src_path)], compile_timeout=compile_timeout, cwd=str(tmp_dir))
             if err:

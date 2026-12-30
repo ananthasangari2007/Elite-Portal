@@ -7,8 +7,11 @@ the same payload: ``{"_user_id", "api_csrf", "rem"}``.
 """
 from __future__ import annotations
 
+import hashlib
 import logging
 import secrets
+import threading
+import time
 from typing import Callable, Optional
 
 from fastapi import Request, Response
@@ -33,7 +36,6 @@ CSRF_EXEMPT_PATHS = {
     "/api/v1/auth/login",
     "/api/v1/auth/firebase-google",
     "/api/v1/auth/complete-profile",
-    "/api/v1/auth/logout",
     "/api/v1/auth/forgot-password",
     "/api/v1/auth/reset-password",
     "/api/v1/auth/register",
@@ -63,9 +65,35 @@ class ApiError(Exception):
         return {"error": err}
 
 
+_rev_lock = threading.Lock()
+_revoked_before: dict[int, float] = {}
+
+
+def password_fingerprint(user: User) -> str:
+    return hashlib.sha256((user.password_hash or "").encode("utf-8")).hexdigest()[:12]
+
+
+def revoke_user_sessions(user_id: int) -> None:
+    """Invalidate previously issued tokens for ``user_id`` in this worker."""
+    with _rev_lock:
+        if len(_revoked_before) > 50_000:
+            _revoked_before.clear()
+        _revoked_before[user_id] = time.time()
+
+
 # ── Token helpers ─────────────────────────────────────────────────────────
-def create_session_token(user_id: int, csrf_token: str, remember: bool = False) -> str:
-    return serializer.dumps({"_user_id": str(user_id), "api_csrf": csrf_token, "rem": bool(remember)})
+def create_session_token(
+    user_id: int, csrf_token: str, remember: bool = False, pw_fingerprint: str = ""
+) -> str:
+    payload = {
+        "_user_id": str(user_id),
+        "api_csrf": csrf_token,
+        "rem": bool(remember),
+        "iat": time.time(),
+    }
+    if pw_fingerprint:
+        payload["pw"] = pw_fingerprint
+    return serializer.dumps(payload)
 
 
 def decode_session_token(token: str, max_age: Optional[int] = None) -> Optional[dict]:
@@ -92,6 +120,10 @@ def decode_session_token(token: str, max_age: Optional[int] = None) -> Optional[
     age = (datetime.now(timezone.utc) - issued_at).total_seconds()
     if age > limit:
         return None
+    if "iat" not in data:
+        data["_issued_at_ts"] = issued_at.timestamp()
+    else:
+        data["_issued_at_ts"] = float(data["iat"])
     return data
 
 
@@ -178,6 +210,14 @@ def get_current_user_optional(request: Request) -> Optional[User]:
         db.session.rollback()
         user = db.session.get(User, user_id)
     if not user or not user.is_active_account:
+        return None
+    token_pw = data.get("pw")
+    if token_pw and not secrets.compare_digest(str(token_pw), password_fingerprint(user)):
+        return None
+    issued_ts = data.get("_issued_at_ts")
+    with _rev_lock:
+        cutoff = _revoked_before.get(user.id)
+    if cutoff is not None and issued_ts is not None and float(issued_ts) < cutoff:
         return None
     if user.role == "student":
         from app.services.student_authorization import check_student_email_authorization

@@ -54,7 +54,7 @@ def test_assessment_portal_login_persistence_and_security(client):
     assert AuditLog.query.filter_by(actor_id=coord_id, action="auth.login").count() >= 1
 
     # Logout and re-login succeeds with persisted record.
-    assert client.post("/api/v1/auth/logout").status_code == 200
+    assert client.post("/api/v1/auth/logout", headers={"X-CSRF-Token": body["csrf_token"]}).status_code == 200
     relogin = client.post(
         "/api/v1/auth/login",
         json={"portal": "assessment", "email": "coord-persist@elite.edu", "password": "CoordPassword@123"},
