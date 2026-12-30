@@ -2,9 +2,9 @@ name: Elite Portal CI
 
 on:
   push:
-    branches: [main, staging, assessment-staging]
+    branches: [main, staging, assessment-staging, security-hardening]
   pull_request:
-    branches: [main, staging, assessment-staging]
+    branches: [main, staging, assessment-staging, security-hardening]
 
 jobs:
   backend:
@@ -22,7 +22,7 @@ jobs:
           pip install -r requirements.txt
       - name: Run pytest
         env:
-          DATABASE_URL: sqlite:///:memory:
+          DATABASE_URL: "sqlite:///:memory:"
           RATELIMIT_ENABLED: "false"
         run: python -m pytest -q
 
