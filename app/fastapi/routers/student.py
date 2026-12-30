@@ -221,8 +221,10 @@ def _attempt_deadline(attempt: AssessmentAttempt):
     candidates = []
     if attempt.assessment.time_limit_minutes:
         candidates.append(attempt.started_at + timedelta(minutes=attempt.assessment.time_limit_minutes))
-    if attempt.assessment.scheduled_end:
-        candidates.append(attempt.assessment.scheduled_end)
+    end = attempt.assessment.scheduled_end
+    # An attempt that began after the window ended was opened by a manager override, so the old end must not cut it off.
+    if end and end >= attempt.started_at:
+        candidates.append(end)
     return min(candidates) if candidates else None
 
 
@@ -801,6 +803,15 @@ def assessments(
         active = next((x for x in mine if x.status == "in_progress"), None)
         latest = mine[0] if mine else None
         completed_cnt = sum(1 for x in mine if x.status != "in_progress")
+        if (
+            a.scheduled_end and a.scheduled_end < now and not mine
+            and not any(
+                x.authorization_type in ("student_unlock", "proctor_open", "admin_release")
+                and (not x.valid_until or x.valid_until >= now)
+                for x in auths_by_assessment.get(a.id, [])
+            )
+        ):
+            continue  # Deadline passed and never attended: hidden, and counted as absent (0) by the admin views.
         miss = missing_levels(user.id, a) if a.required_level_ids else []
         accessible, lock_reason, remaining, used_count, auths = _student_assessment_access(
             a,
