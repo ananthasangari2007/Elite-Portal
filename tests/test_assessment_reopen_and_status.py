@@ -149,3 +149,32 @@ def test_submissions_sort_by_assessment_name(exam):
     titles = lambda q: [r["assessment"] for r in client.get(f"{BASE}/submissions{q}").json()["data"]]
     assert titles("")[0] != "Alpha Exam"
     assert titles("?sort=assessment_name")[0] == "Alpha Exam"
+
+
+def test_unlocked_student_is_not_cut_off_by_the_old_end_time(exam):
+    from app.models import AssessmentAuthorization
+    a = db.session.get(Assessment, exam["exam"])
+    a.status = "published"
+    a.scheduled_end = now_utc() - timedelta(hours=1)
+    db.session.add(AssessmentAuthorization(assessment_id=a.id, student_id=exam["fresh"], authorized_by=exam["coord"],
+                                           authorization_type="student_unlock", extra_attempts=1, is_active=True))
+    db.session.commit()
+    res = start("fresh", exam["exam"])
+    assert res.status_code in (200, 201), res.text
+    attempt = AssessmentAttempt.query.filter_by(student_id=exam["fresh"]).one()
+    from app.fastapi.routers.student import _attempt_deadline
+    assert _attempt_deadline(attempt) is None  # no time limit and the old window no longer applies
+
+
+def test_expired_assessment_is_hidden_unless_attended_or_unlocked(exam):
+    from app.models import AssessmentAuthorization
+    a = db.session.get(Assessment, exam["exam"])
+    a.status = "published"
+    a.scheduled_end = now_utc() - timedelta(hours=1)
+    db.session.add(AssessmentAuthorization(assessment_id=a.id, student_id=exam["absent"], authorized_by=exam["coord"],
+                                           authorization_type="student_unlock", extra_attempts=1, is_active=True))
+    db.session.commit()
+    listed = lambda n: len(as_user(n, "student").get("/api/v1/student/assessments").json()["data"])
+    assert listed("fresh") == 0   # never attended, window over: hidden
+    assert listed("done") == 1    # attended: still sees the result
+    assert listed("absent") == 1  # unlocked by a manager: visible
