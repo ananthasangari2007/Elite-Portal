@@ -4,3 +4,6 @@ services:
     env: docker
     preDeployCommand: python -m app.cli db-upgrade
     healthCheckPath: /ready
+    envVars:
+      - key: APP_ENV
+        value: production

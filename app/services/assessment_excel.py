@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import io
+import zipfile
 from typing import Any
 
 from openpyxl import Workbook, load_workbook
@@ -57,6 +58,10 @@ _THIN_BORDER = Border(
 
 MAX_EXCEL_BYTES = 10 * 1024 * 1024  # 10 MB
 MAX_IMPORT_ROWS = 500
+MAX_ZIP_ENTRIES = 100
+MAX_ZIP_ENTRY_BYTES = 25 * 1024 * 1024  # 25 MB
+MAX_ZIP_TOTAL_UNCOMPRESSED_BYTES = 50 * 1024 * 1024  # 50 MB
+MAX_ZIP_COMPRESSION_RATIO = 100.0
 VALID_DIFFICULTIES = {"easy", "medium", "hard"}
 SUPPORTED_LANGUAGES = {
     "python", "python3", "py",
@@ -263,7 +268,38 @@ def build_mcq_template_bytes() -> bytes:
     return buf.getvalue()
 
 
+def _validate_xlsx_archive(file_bytes: bytes) -> None:
+    """Validate ZIP structure before openpyxl loads XML to block ZIP bombs."""
+    try:
+        zf = zipfile.ZipFile(io.BytesIO(file_bytes), mode="r")
+    except zipfile.BadZipFile as exc:
+        raise ValueError("Unable to read Excel file. Please upload a valid .xlsx workbook.") from exc
+
+    with zf:
+        infos = zf.infolist()
+        if len(infos) > MAX_ZIP_ENTRIES:
+            raise ValueError(f"Excel archive contains too many entries (max {MAX_ZIP_ENTRIES}).")
+
+        total_uncompressed = 0
+        total_compressed = 0
+        for info in infos:
+            if info.file_size > MAX_ZIP_ENTRY_BYTES:
+                raise ValueError("Excel archive entry exceeds maximum allowed uncompressed size.")
+            total_uncompressed += info.file_size
+            total_compressed += max(info.compress_size, 0)
+            if total_uncompressed > MAX_ZIP_TOTAL_UNCOMPRESSED_BYTES:
+                raise ValueError("Excel archive uncompressed size exceeds maximum allowed limit.")
+            if info.compress_size > 0 and (info.file_size / info.compress_size) > MAX_ZIP_COMPRESSION_RATIO:
+                raise ValueError("Excel archive compression ratio exceeds safe limits.")
+            if info.compress_size == 0 and info.file_size > MAX_ZIP_ENTRY_BYTES:
+                raise ValueError("Excel archive entry has suspicious compression metadata.")
+
+        if total_compressed > 0 and (total_uncompressed / total_compressed) > MAX_ZIP_COMPRESSION_RATIO:
+            raise ValueError("Excel archive total compression ratio exceeds safe limits.")
+
+
 def _load_rows(file_bytes: bytes) -> tuple[list[str], list[tuple[int, list[Any]]]]:
+    _validate_xlsx_archive(file_bytes)
     try:
         wb = load_workbook(filename=io.BytesIO(file_bytes), read_only=True, data_only=True)
     except Exception as exc:

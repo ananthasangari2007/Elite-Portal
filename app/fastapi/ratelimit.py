@@ -25,13 +25,24 @@ def _enabled() -> bool:
     return os.getenv("RATELIMIT_ENABLED", "true").lower() not in {"0", "false", "no"}
 
 
+def _client_ip(request: Request) -> str:
+    # Behind a reverse proxy, the rightmost X-Forwarded-For entry is appended by the
+    # edge proxy and cannot be spoofed by prepending fake leftmost client addresses.
+    xff = request.headers.get("x-forwarded-for", "")
+    if xff:
+        parts = [p.strip() for p in xff.split(",") if p.strip()]
+        if parts:
+            return parts[-1]
+    return request.client.host if request.client else "unknown"
+
+
 def rate_limit(bucket: str, limit: int, window_seconds: int):
     """FastAPI dependency factory: allow ``limit`` calls per ``window_seconds`` per client IP."""
 
     def dependency(request: Request):
         if not _enabled():
             return
-        client = request.client.host if request.client else "unknown"
+        client = _client_ip(request)
         key = (bucket, client)
         now = time.monotonic()
         with _lock:

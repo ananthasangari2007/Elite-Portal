@@ -8,4 +8,8 @@ WORKDIR /app
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 COPY . .
+RUN groupadd --system appuser \
+    && useradd --system --gid appuser --create-home appuser \
+    && chown -R appuser:appuser /app
+USER appuser
 CMD uvicorn main:app --host 0.0.0.0 --port ${PORT:-10000} --proxy-headers --forwarded-allow-ips "*"

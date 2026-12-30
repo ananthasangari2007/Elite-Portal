@@ -4,6 +4,7 @@ from __future__ import annotations
 import hashlib
 import logging
 import random
+import re
 import secrets
 import time
 from datetime import timedelta
@@ -136,6 +137,10 @@ class SubmitCodePayload(BaseModel):
 
 class IntegrityPayload(BaseModel):
     event: Optional[str] = "unknown"
+    event_id: Optional[str] = None
+
+
+_INTEGRITY_EVENT_RE = re.compile(r"^[a-zA-Z0-9_:-]{1,64}$")
 
 
 class SubmitTaskPayload(BaseModel):
@@ -1173,8 +1178,11 @@ def integrity_event(attempt_id: int, payload: IntegrityPayload, user: User = Dep
     attempt = db.session.get(AssessmentAttempt, attempt_id)
     if attempt is None or attempt.student_id != user.id:
         raise ApiError("Attempt not found.", 404, "not_found")
-    event = (payload.event or "unknown")[:80]
-    return ok(record_integrity_event(attempt, event))
+    event = (payload.event or "").strip()
+    if not _INTEGRITY_EVENT_RE.match(event):
+        raise ApiError("Invalid integrity event.", 400, "invalid_event")
+    event_id = payload.event_id.strip()[:64] if payload.event_id and payload.event_id.strip() else None
+    return ok(record_integrity_event(attempt, event, event_id=event_id))
 
 
 @router.get("/attempts/{attempt_id}/result")
